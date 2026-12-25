@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>legacyforge — evidence-first legacy codebase resurrection</title><meta name="description" content="Static-analysis inventory, cited docs, characterization tests, and a strangler-fig plan for legacy codebases. Never executes scanned code. Zero dependencies.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
+<meta property="og:type" content="website"><meta property="og:title" content="legacyforge — evidence-first legacy codebase resurrection">
+<meta property="og:description" content="Static-analysis inventory, cited docs, characterization tests, and a strangler-fig plan for legacy codebases. Never executes scanned code. Zero dependencies.">
+<meta property="og:url" content="https://bilal-junaid-jiwani.github.io/legacyforge/">
+<meta property="og:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="legacyforge — evidence-first legacy codebase resurrection">
+<meta name="twitter:description" content="Static-analysis inventory, cited docs, characterization tests, and a strangler-fig plan for legacy codebases. Never executes scanned code. Zero dependencies.">
+<meta name="twitter:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<nav><div class="wrap"><a class="brand" href="index.html"><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><path d="M16 54V32a16 16 0 0 1 6-12.4l3.5 5-5 4.5 4.5 3.5-6 3V54z" fill="#f4f4f5"/><path d="M48 54V32a16 16 0 0 0-16-16v9a7 7 0 0 1 7 7v22z" fill="#f59e0b"/><rect x="10" y="54" width="44" height="4" rx="1" fill="#f4f4f5"/></svg>legacyforge</a>
+<div class="links"><a href="docs.html">Docs</a><a href="methodology.html" class="hide-m">Methodology</a><a href="https://pypi.org/project/legacyforge/">PyPI</a><a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a></div></div></nav>
+
+<header class="hero"><div class="wrap hero-grid">
+<div>
+<span class="badge">v0.1.0 · static analysis only · zero dependencies</span>
+<h1>The old system nobody dares touch, <span class="amber">mapped with evidence.</span></h1>
+<p class="sub">Point legacyforge at a legacy codebase. Get a cited inventory, docs, characterization tests, and a strangler-fig plan in about a minute, offline.</p>
+<div class="install"><span class="dollar">$</span> pip install legacyforge</div>
+<div class="cta-row"><a class="btn" href="docs.html">Read the docs</a><a class="btn ghost" href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">View on GitHub</a></div>
+</div>
+<div class="term"><div class="term-bar"><i class="dot"></i><i class="dot"></i><i class="dot"></i><span>legacyforge scan — bundled demo, real output (trimmed)</span></div><pre><span class="cmd">$ legacyforge scan examples/legacy-shop</span>
+Files: 9  Lines: 118  LOC: 96
+
+Languages:  SQL 27 · Python 25 · PHP 22 · JS 6 …
+Routes:     POST /products [flask] app.py:10
+            DELETE /shop/orders/{id} [laravel] routes.php:5
+            GET /api/products [express] server.js:4
+Tables:     orders (id, customer_id, status, total) schema.sql:16
+              FK customer_id -&gt; customers.id
+Deps:       php ^7.2  <span class="hi">[EOL: PHP &lt; 8.0]</span>
+            jquery 1.12.4  <span class="hi">[EOL: known XSS CVEs]</span>
+
+Security findings:
+  <span class="hi">[high] hardcoded-secret</span> app.py:7 (high)
+  <span class="hi">[high] sql-string-concatenation</span> index.php:7 (high)
+  <span class="hi">[high] weak-password-hash</span> index.php:17 (high)
+  [medium] php-unserialize index.php:18 (medium)
+
+<span class="dim">Unknowns: runtime behavior cannot be known
+from static analysis alone.</span></pre></div>
+</div></header>
+
+<div class="proof"><div class="wrap">
+<div><b>Never executes code</b><span>Pure static analysis of the scanned tree</span></div>
+<div><b>Every claim cited</b><span><span class="mono">file:line</span> evidence + confidence level</span></div>
+<div><b>Zero dependencies</b><span>Stdlib-only Python ≥ 3.10, works offline</span></div>
+<div><b>Unknowns admitted</b><span>What it cannot know goes in <span class="mono">unknowns.md</span></span></div>
+</div></div>
+
+<section><div class="wrap reveal">
+<h2>Five commands, one resurrection kit</h2>
+<p class="lede">Each command reads the same evidence model, so the docs, tests, and plan never disagree with the scan.</p>
+<div class="steps">
+<div class="step"><span class="n">01</span><code>scan</code><p>Inventory, routes, schema, EOL dependencies, security findings.</p></div>
+<div class="step"><span class="n">02</span><code>docs</code><p>Cited markdown: architecture, API, database, business rules.</p></div>
+<div class="step"><span class="n">03</span><code>tests</code><p>Golden-master characterization scaffold before you refactor.</p></div>
+<div class="step"><span class="n">04</span><code>plan</code><p>Strangler-fig roadmap with atomic YAML task specs.</p></div>
+<div class="step"><span class="n">05</span><code>context</code><p>Per-module context packs + AGENTS.md for coding agents.</p></div>
+</div></div></section>
+
+<section style="padding-top:0"><div class="wrap reveal">
+<h2>Built for the inheritance moment</h2>
+<p class="lede">You just inherited a PHP/Python/JS system with no docs and a production database. legacyforge gives you the map before you touch anything.</p>
+<div class="grid2">
+<div class="card tall"><h3>Evidence, not vibes</h3><p>Routes from Flask, FastAPI, Django, Laravel, and Express. Tables, columns, and foreign keys from SQL DDL. Python symbols from the AST. Every finding carries <code>file:line</code>, a snippet, severity, and confidence — and anything static analysis cannot prove is listed as an unknown instead of being invented.</p><p style="margin-top:12px">End-of-life risk is flagged where it lives: PHP &lt; 8, Python 2, old jQuery, unsupported Flask, and more, each tied to the manifest line that pins it.</p></div>
+<div class="card"><h3>Security findings with receipts</h3><p>Hardcoded secrets, SQL string concatenation, <code>eval</code>/<code>exec</code>, md5 password hashing, unsanitized <code>$_GET</code> echo, <code>pickle.loads</code> — located, not lectured.</p></div>
+<div class="card"><h3>Docs owners can read</h3><p>Mermaid module graph and ERD, API reference, business-rule candidates. <code>--lang ur</code> adds a Roman Urdu executive summary for non-technical owners.</p></div>
+<div class="card"><h3>Refactor behind a safety net</h3><p>Import-safe characterization tests with TODO-marked golden assertions, then a strangler-fig plan whose tasks carry acceptance criteria and rollback notes.</p></div>
+<div class="card"><h3>Agent-ready context</h3><p>Per-module context packs and an <code>AGENTS.md</code> export, so your coding agent works from the same evidence you do.</p></div>
+</div></div></section>
+
+<section style="padding-top:0"><div class="wrap reveal">
+<h2>CLI reference</h2><p class="lede">Deterministic output, no network, no config file required.</p>
+<div class="tbl"><table><tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>legacyforge scan &lt;path&gt; [--json]</code></td><td>Inventory + security/EOL findings</td></tr>
+<tr><td><code>legacyforge docs &lt;path&gt; --out DIR [--lang en|ur]</code></td><td>Cited markdown documentation</td></tr>
+<tr><td><code>legacyforge tests &lt;path&gt; --out DIR</code></td><td>Characterization / golden-master test scaffold</td></tr>
+<tr><td><code>legacyforge plan &lt;path&gt; [--out FILE]</code></td><td>Strangler-fig roadmap + YAML tasks + ROI summary</td></tr>
+<tr><td><code>legacyforge context &lt;path&gt; --out DIR</code></td><td>Per-module context packs + AGENTS.md</td></tr>
+</table></div></div></section>
+
+<section style="padding-top:0"><div class="wrap reveal">
+<h2>Questions</h2>
+<details><summary>Does it run the legacy code?</summary><p>No. legacyforge is static analysis only. It reads files, parses Python ASTs and SQL DDL, and pattern-matches other languages. Scanned code is never executed, imported, or installed.</p></details>
+<details><summary>Which stacks does it understand?</summary><p>Route detection covers Flask, FastAPI, Django, Laravel, and Express. Schema extraction reads SQL DDL. Dependency and EOL checks read pip, npm, and Composer manifests. Other files still count toward the language/LOC inventory.</p></details>
+<details><summary>Can I trust the generated docs?</summary><p>Every claim cites <span class="mono">file:line</span> with a confidence level, and unknowns are written to <span class="mono">unknowns.md</span> rather than filled in. Treat low-confidence items as leads to verify, not facts.</p></details>
+<details><summary>What do I need to run it?</summary><p>Python 3.10 or newer. No third-party dependencies, no account, no network. <span class="mono">pip install legacyforge</span> or <span class="mono">pipx install legacyforge</span>.</p></details>
+<details><summary>Is it free?</summary><p>Yes — MIT licensed, open source on GitHub.</p></details>
+</div></section>
+
+<section class="final"><div class="wrap reveal">
+<h2>Map it before you touch it.</h2>
+<p class="lede">Run the bundled demo first — an inert legacy shop in PHP, SQL, Python, and JS — then point it at the real thing.</p>
+<div class="install"><span class="dollar">$</span> legacyforge scan examples/legacy-shop</div>
+<div class="cta-row"><a class="btn" href="https://pypi.org/project/legacyforge/">Install from PyPI</a><a class="btn ghost" href="methodology.html">How it works</a></div>
+</div></section>
+
+<footer><div class="wrap"><span>legacyforge v0.1.0 · MIT · by Bilal Junaid Jiwani</span>
+<a href="docs.html">Docs</a><a href="methodology.html">Methodology &amp; lawful use</a>
+<a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a><a href="https://pypi.org/project/legacyforge/">PyPI</a></div></footer>
+<script>const io=new IntersectionObserver(e=>e.forEach(x=>x.isIntersecting&&x.target.classList.add('in')),{threshold:.12});document.querySelectorAll('.reveal').forEach(el=>io.observe(el))</script>
+</body></html>
