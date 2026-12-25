@@ -14,6 +14,8 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from . import __version__
+
 SKIP_DIRS = {".git", "__pycache__", "node_modules", "vendor", ".venv", "venv",
              "dist", "build", ".tox", ".mypy_cache", ".pytest_cache", "target"}
 MAX_FILE_BYTES = 2_000_000
@@ -78,7 +80,7 @@ ROUTE_PATTERNS = [
 
 SECURITY_PATTERNS = [
     ("hardcoded-secret", "high",
-     re.compile(r"(?i)[\w-]*(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*['\"]([^'\"]{4,})['\"]"),
+     re.compile(r"(?i)[\w-]*(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*(?:['\"]([^'\"]{4,})['\"]|([^\s'\";,#]{4,}))"),
      "Hardcoded credential/secret in source"),
     ("sql-string-concatenation", "high",
      re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
@@ -109,6 +111,39 @@ SECURITY_PATTERNS = [
      "Shell command built from dynamic string"),
 ]
 PLACEHOLDER_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|xxxx|test|dummy|sample|\$\{|os\.environ|getenv")
+
+# Files where an *unquoted* `KEY=value` really is a literal secret (.env,
+# INI/YAML config). In code, `password = user_input` is a variable, not a
+# hardcoded secret, so unquoted values are only flagged in these files.
+CONFIG_SUFFIXES = {".env", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".properties"}
+_NON_SECRET_VALUES = {"true", "false", "null", "none", "nil", "yes", "no", "on", "off"}
+
+_SECRET_KEY = (r"[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|"
+               r"access[_-]?token|auth[_-]?token|private[_-]?key)\b")
+_REDACT_PATTERNS = [
+    # key = "value" / key: 'value' / key == "value" (comparison to a literal)
+    (re.compile(rf"(?i)({_SECRET_KEY}\s*(?::=|==|[:=])\s*)(['\"])[^'\"]*\2"),
+     r"\1\2[REDACTED]\2"),
+    # key=value (unquoted, e.g. .env) — but not $var, func(), or attr.access
+    (re.compile(rf"(?i)({_SECRET_KEY}\s*[:=]\s*)(?![=$])(?![\w.]+\()(?![\w.]*(?:environ|getenv))[^\s;,#'\"]+"),
+     r"\1[REDACTED]"),
+    # Authorization: Bearer <token>
+    (re.compile(r"(?i)\b(bearer\s+)[\w.\-]{8,}"), r"\1[REDACTED]"),
+    # scheme://user:password@host
+    (re.compile(r"(://[^/\s:'\"]+:)[^@\s/'\"]+(@)"), r"\1[REDACTED]\2"),
+]
+
+
+def redact_secrets(text: str) -> str:
+    """Mask credential values in a snippet before it leaves the scanner.
+
+    Findings cite ``file:line`` so owners can find and rotate the secret;
+    republishing the value itself in scan JSON / generated docs / context
+    packs would spread the very credential being flagged.
+    """
+    for pat, repl in _REDACT_PATTERNS:
+        text = pat.sub(repl, text)
+    return text
 
 BUSINESS_KEYWORDS = re.compile(
     r"(?i)\b(price|pricing|discount|tax|vat|total|subtotal|fee|charge|rate|"
@@ -381,8 +416,21 @@ def scan(root: str | Path) -> dict:
                     m = pat.search(line)
                     if not m:
                         continue
-                    if kind == "hardcoded-secret" and PLACEHOLDER_RE.search(m.group(2)):
-                        continue
+                    if kind == "hardcoded-secret":
+                        quoted, unquoted = m.group(2), m.group(3)
+                        value = quoted if quoted is not None else unquoted
+                        if PLACEHOLDER_RE.search(value):
+                            continue
+                        if unquoted is not None:
+                            # `password = user_input` in code is a variable,
+                            # not a literal; unquoted literals only count
+                            # in config files (.env, INI, YAML, ...).
+                            is_config = (p.name.startswith(".env")
+                                         or p.suffix.lower() in CONFIG_SUFFIXES)
+                            if (not is_config
+                                    or value.lower() in _NON_SECRET_VALUES
+                                    or value.replace(".", "", 1).isdigit()):
+                                continue
                     # weak-hash is subsumed by weak-password-hash on same line
                     if kind == "weak-hash" and "weak-password-hash" in seen_kinds:
                         continue
@@ -390,14 +438,14 @@ def scan(root: str | Path) -> dict:
                     security.append({"kind": kind, "severity": severity,
                                      "description": desc, "file": rel, "line": i,
                                      "evidence": f"{rel}:{i}",
-                                     "snippet": stripped[:160],
+                                     "snippet": redact_secrets(stripped)[:160],
                                      "confidence": "high" if severity == "high" else "medium"})
 
             if (re.search(r"\b(if|elif|while|case|when)\b", line)
                     and BUSINESS_KEYWORDS.search(line)) or \
                (BUSINESS_KEYWORDS.search(line) and re.search(r"['\"](pending|approved|rejected|shipped|cancelled|active|inactive|paid|unpaid)['\"]", line, re.I)):
                 business.append({"file": rel, "line": i, "evidence": f"{rel}:{i}",
-                                 "snippet": stripped[:160], "confidence": "medium"})
+                                 "snippet": redact_secrets(stripped)[:160], "confidence": "medium"})
 
             imp = re.match(r"\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", line)
             if imp and p.suffix == ".py":
@@ -481,7 +529,7 @@ def scan(root: str | Path) -> dict:
     unknowns.append("Runtime behavior, config/env values, and external services cannot be known from static analysis alone.")
 
     return {
-        "tool": "legacyforge", "version": "0.1.0", "root": str(base),
+        "tool": "legacyforge", "version": __version__, "root": str(base),
         "file_count": scanned, "total_lines": total_lines, "total_loc": total_loc,
         "languages": dict(sorted(languages.items(), key=lambda kv: -kv[1]["loc"])),
         "entry_points": entry_points, "routes": routes, "symbols": symbols,

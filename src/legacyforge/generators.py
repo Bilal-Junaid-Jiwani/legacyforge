@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from .scanner import redact_secrets
+
 
 def _cite(item: dict) -> str:
     return f"`{item.get('evidence') or str(item.get('file','?')) + ':' + str(item.get('line','?'))}`"
@@ -152,7 +154,7 @@ module-by-module tabdeeli, purana system chalta rahay jab tak naya sabit na ho j
           "Heuristic candidates only (conditionals / status strings touching "
           "pricing, status, roles, limits…). Each needs human confirmation; "
           "confidence is **medium** at best.\n\n")
-    br += "\n".join(f"- `{b['snippet']}` — {_cite(b)} (confidence {b['confidence']})"
+    br += "\n".join(f"- `{redact_secrets(b['snippet'])}` — {_cite(b)} (confidence {b['confidence']})"
                     for b in scan["business_rule_candidates"]) \
         or "- None detected."
     br += "\n"
@@ -165,7 +167,7 @@ module-by-module tabdeeli, purana system chalta rahay jab tak naya sabit na ho j
             sec += (f"| {f['severity']} | {f['kind']} | {_cite(f)} | "
                     f"{f['confidence']} | {f['description']} |\n")
         sec += "\n## Snippets\n\n"
-        sec += "\n".join(f"- {_cite(f)} `{f['snippet']}`"
+        sec += "\n".join(f"- {_cite(f)} `{redact_secrets(f['snippet'])}`"
                          for f in scan["security_findings"]) + "\n"
     else:
         sec += "No findings from the built-in static patterns. This is not a proof of safety.\n"
@@ -419,11 +421,11 @@ Verify every claim at its cited `file:line` before acting.
             or "- None detected."
         pack += "\n\n## Security findings\n\n"
         fs = [f for f in scan["security_findings"] if f["file"] in files]
-        pack += "\n".join(f"- [{f['severity']}] {f['kind']} — {_cite(f)}: `{f['snippet']}`"
+        pack += "\n".join(f"- [{f['severity']}] {f['kind']} — {_cite(f)}: `{redact_secrets(f['snippet'])}`"
                           for f in fs) or "- None in this module."
         pack += "\n\n## Business-rule candidates\n\n"
         bs = [b for b in scan["business_rule_candidates"] if b["file"] in files]
-        pack += "\n".join(f"- `{b['snippet']}` — {_cite(b)}" for b in bs) \
+        pack += "\n".join(f"- `{redact_secrets(b['snippet'])}` — {_cite(b)}" for b in bs) \
             or "- None in this module."
         pack += "\n"
         written.append(_write(out / "modules" / f"{_slug(mod['name'])}.md", pack))

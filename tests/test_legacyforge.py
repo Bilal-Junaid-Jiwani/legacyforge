@@ -13,7 +13,7 @@ from legacyforge import __version__
 from legacyforge.cli import main
 from legacyforge.generators import (generate_context, generate_docs,
                                     generate_plan, generate_tests, task_to_yaml)
-from legacyforge.scanner import eol_flag, scan
+from legacyforge.scanner import eol_flag, redact_secrets, scan
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "legacy-shop"
@@ -35,7 +35,9 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.0")
+        self.assertEqual(__version__, "0.1.1")
+        # scan output must report the package version, not a stale literal
+        self.assertEqual(self.s["version"], __version__)
 
     def test_languages_and_loc(self):
         for lang in ("Python", "PHP", "SQL", "JavaScript"):
@@ -102,6 +104,57 @@ class ScanTests(unittest.TestCase):
         for f in self.s["security_findings"]:
             self.assertRegex(f["evidence"], r"^.+:\d+$")
             self.assertIn(f["confidence"], ("high", "medium", "low"))
+
+    def test_secret_values_never_leak_into_output(self):
+        secret = "s3cr3t-live-value-123"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "app.py").write_text(
+                f'DB_PASSWORD = "{secret}"\n'
+                "API_KEY = 'sk-live-abcdef123456'\n"
+                'headers = {"Authorization": "Bearer abcdef1234567890"}\n'
+                'url = "mysql://shop:hunter2pass@db.internal/shop"\n')
+            (td / ".env").write_text(f"DB_PASSWORD={secret}\nDEBUG=true\n")
+            s = scan(td)
+            blob = json.dumps(s)
+            self.assertNotIn(secret, blob)
+            self.assertNotIn("sk-live-abcdef123456", blob)
+            self.assertNotIn("hunter2pass", blob)
+            findings = [f for f in s["security_findings"]
+                        if f["kind"] == "hardcoded-secret"]
+            # quoted in code + unquoted in .env both flagged, evidence kept
+            self.assertEqual({f["evidence"] for f in findings},
+                             {"app.py:1", "app.py:2", ".env:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"] for f in findings))
+            # generated docs/context must not republish the value either
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+
+    def test_unquoted_secret_only_in_config_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            # variable assignment in code is not a hardcoded secret
+            Path(td, "a.py").write_text("password = user_input\n"
+                                        "api_key = os.environ['API_KEY']\n")
+            s = scan(td)
+            self.assertEqual(
+                [f for f in s["security_findings"]
+                 if f["kind"] == "hardcoded-secret"], [])
+
+    def test_redact_secrets_shapes(self):
+        self.assertEqual(redact_secrets('password = "abc12345"'),
+                         'password = "[REDACTED]"')
+        self.assertEqual(redact_secrets("DB_PASSWORD=abc12345"),
+                         "DB_PASSWORD=[REDACTED]")
+        self.assertEqual(redact_secrets('if password == "abc12345":'),
+                         'if password == "[REDACTED]":')
+        # non-literals stay readable
+        self.assertEqual(redact_secrets("password = get_password()"),
+                         "password = get_password()")
+        self.assertEqual(redact_secrets("$conn = connect($db_password)"),
+                         "$conn = connect($db_password)")
 
     def test_business_rule_candidates(self):
         self.assertTrue(self.s["business_rule_candidates"])
@@ -237,7 +290,7 @@ class CliTests(unittest.TestCase):
     def test_version(self):
         code, out, _ = run_cli(["--version"])
         self.assertEqual(code, 0)
-        self.assertIn("0.1.0", out)
+        self.assertIn(__version__, out)
 
     def test_docs_tests_context_plan_cli(self):
         with tempfile.TemporaryDirectory() as td:

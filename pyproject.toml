@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "legacyforge"
-version = "0.1.0"
+version = "0.1.1"
 description = "Evidence-first legacy codebase resurrection: inventory, cited docs, characterization tests, strangler-fig plan, agent context. Static analysis only."
 readme = "README.md"
 requires-python = ">=3.10"
