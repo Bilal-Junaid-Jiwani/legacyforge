@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>legacyforge methodology & lawful use</title><meta name="description" content="How legacyforge works: static analysis only, evidence-cited, unknowns admitted. Lawful-use terms.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
+<meta property="og:type" content="website"><meta property="og:title" content="legacyforge methodology & lawful use">
+<meta property="og:description" content="How legacyforge works: static analysis only, evidence-cited, unknowns admitted. Lawful-use terms.">
+<meta property="og:url" content="https://bilal-junaid-jiwani.github.io/legacyforge/">
+<meta property="og:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="legacyforge methodology & lawful use">
+<meta name="twitter:description" content="How legacyforge works: static analysis only, evidence-cited, unknowns admitted. Lawful-use terms.">
+<meta name="twitter:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<nav><div class="wrap"><a class="brand" href="index.html"><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><path d="M16 54V32a16 16 0 0 1 6-12.4l3.5 5-5 4.5 4.5 3.5-6 3V54z" fill="#f4f4f5"/><path d="M48 54V32a16 16 0 0 0-16-16v9a7 7 0 0 1 7 7v22z" fill="#f59e0b"/><rect x="10" y="54" width="44" height="4" rx="1" fill="#f4f4f5"/></svg>legacyforge</a>
+<div class="links"><a href="docs.html">Docs</a><a href="methodology.html" class="hide-m">Methodology</a><a href="https://pypi.org/project/legacyforge/">PyPI</a><a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a></div></div></nav>
+
+<section><div class="wrap doc">
+<h1>Methodology &amp; lawful use</h1>
+<h2>How legacyforge works</h2>
+<p>legacyforge walks the target tree and reads files as text. Python is parsed with the standard-library AST; SQL schema is extracted from DDL statements; routes and security patterns in PHP, JavaScript, and Python frameworks are detected with deterministic pattern matching; dependency manifests (pip, npm, Composer) are checked against a built-in end-of-life table; git history, when present, is read for age, authorship, and churn hotspots.</p>
+<ul>
+<li><b>Static only.</b> Scanned code is never executed, imported, compiled-and-run, or installed. There is no sandbox because nothing runs.</li>
+<li><b>Evidence first.</b> Every claim cites <span class="mono">file:line</span> with a confidence level (high / medium / low).</li>
+<li><b>Unknowns admitted.</b> Runtime behavior, configuration values, and external services cannot be known statically and are reported as unknowns.</li>
+<li><b>Deterministic.</b> Same input tree, same output. No network calls, no telemetry, no LLM in the loop.</li>
+<li><b>Local only.</b> Your code never leaves your machine.</li>
+</ul>
+<h2>Limits</h2>
+<p>Pattern-based detection can miss dynamically registered routes, metaprogramming, and framework magic, and can flag patterns that are safe in context. Findings are leads with evidence attached — verify before acting, especially low-confidence ones. Characterization tests scaffold the safety net; the golden values must come from a system whose behavior you trust.</p>
+<h2>Lawful use</h2>
+<p>Use legacyforge only on code you own or are explicitly authorized to analyze. It is a static-analysis and documentation tool for maintenance and modernization of your own systems. It contains no DRM, license, or access-control circumvention features, no credential extraction beyond flagging hardcoded secrets in your own source so you can rotate them, and no exploitation capability. Security findings are reported so owners can fix them.</p>
+</div></section>
+
+<footer><div class="wrap"><span>legacyforge v0.1.0 · MIT · by Bilal Junaid Jiwani</span>
+<a href="docs.html">Docs</a><a href="methodology.html">Methodology &amp; lawful use</a>
+<a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a><a href="https://pypi.org/project/legacyforge/">PyPI</a></div></footer>
+<script>const io=new IntersectionObserver(e=>e.forEach(x=>x.isIntersecting&&x.target.classList.add('in')),{threshold:.12});document.querySelectorAll('.reveal').forEach(el=>io.observe(el))</script>
+</body></html>

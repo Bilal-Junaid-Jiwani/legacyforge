@@ -1,0 +1,492 @@
+"""Deterministic, static-only inventory of a legacy codebase.
+
+HARD RULE: this module never imports or executes scanned code. Python files
+are parsed with ``ast`` (parse only), everything else is regex/text analysis,
+and git is queried read-only (``git log``).
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import subprocess
+from collections import Counter, defaultdict
+from pathlib import Path
+
+SKIP_DIRS = {".git", "__pycache__", "node_modules", "vendor", ".venv", "venv",
+             "dist", "build", ".tox", ".mypy_cache", ".pytest_cache", "target"}
+MAX_FILE_BYTES = 2_000_000
+
+LANGUAGES = {
+    ".py": "Python", ".php": "PHP", ".js": "JavaScript", ".mjs": "JavaScript",
+    ".cjs": "JavaScript", ".ts": "TypeScript", ".tsx": "TypeScript",
+    ".jsx": "JavaScript", ".sql": "SQL", ".html": "HTML", ".htm": "HTML",
+    ".css": "CSS", ".java": "Java", ".rb": "Ruby", ".go": "Go",
+    ".cs": "C#", ".vb": "Visual Basic", ".c": "C", ".h": "C",
+    ".cpp": "C++", ".cc": "C++", ".sh": "Shell", ".pl": "Perl",
+    ".cob": "COBOL", ".cbl": "COBOL", ".asp": "Classic ASP",
+    ".aspx": "ASP.NET", ".jsp": "JSP", ".json": "JSON", ".xml": "XML",
+    ".yml": "YAML", ".yaml": "YAML", ".md": "Markdown", ".txt": "Text",
+    ".ini": "INI", ".cfg": "INI", ".env": "Env", ".lock": "Lockfile",
+}
+CODE_EXTS = {".py", ".php", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
+             ".sql", ".java", ".rb", ".go", ".cs", ".vb", ".c", ".h",
+             ".cpp", ".cc", ".sh", ".pl", ".cob", ".cbl", ".asp", ".aspx", ".jsp"}
+
+ENTRY_NAMES = {"main.py", "app.py", "index.php", "manage.py", "server.js",
+               "index.js", "main.js", "wsgi.py", "asgi.py", "run.py",
+               "artisan", "index.html", "Program.cs", "main.go", "app.rb"}
+
+# name -> (max EOL version exclusive, note). Static, conservative, dated 2026.
+KNOWN_EOL = {
+    "php": ((8, 0), "PHP < 8.0 is end-of-life (security support ended)"),
+    "python": ((3, 9), "Python < 3.9 is end-of-life; Python 2 long EOL"),
+    "python2": ((99,), "Python 2 is end-of-life since 2020"),
+    "jquery": ((3, 5), "jQuery < 3.5 has known XSS CVEs; 1.x/2.x long EOL"),
+    "django": ((4, 2), "Django < 4.2 LTS is end-of-life"),
+    "flask": ((2, 0), "Flask < 2.0 is unsupported"),
+    "laravel/framework": ((10, 0), "Laravel < 10 is end-of-life"),
+    "express": ((4, 17), "Express < 4.17 is old; check for known CVEs"),
+    "angular": ((17, 0), "Angular < 17 is out of support"),
+    "bootstrap": ((4, 0), "Bootstrap < 4 is end-of-life"),
+    "mysql": ((8, 0), "MySQL < 8.0 is end-of-life"),
+    "requests": ((2, 31), "requests < 2.31 has known CVEs"),
+    "pillow": ((10, 0), "Pillow < 10 has known CVEs"),
+    "werkzeug": ((2, 0), "Werkzeug < 2.0 is unsupported"),
+    "sqlalchemy": ((1, 4), "SQLAlchemy < 1.4 is legacy"),
+    "node": ((18, 0), "Node < 18 is end-of-life"),
+    "ruby": ((3, 1), "Ruby < 3.1 is end-of-life"),
+    "guzzlehttp/guzzle": ((7, 0), "Guzzle < 7 is unsupported"),
+}
+
+ROUTE_PATTERNS = [
+    # Flask / FastAPI decorators
+    (re.compile(r"@\w+\.(route)\(\s*['\"]([^'\"]+)['\"](?:[^)]*methods\s*=\s*\[([^\]]*)\])?"),
+     "flask"),
+    (re.compile(r"@\w+\.(get|post|put|delete|patch|head|options)\(\s*['\"]([^'\"]+)['\"]"),
+     "fastapi/flask"),
+    # Django
+    (re.compile(r"\b(path|re_path|url)\(\s*r?['\"]([^'\"]*)['\"]"), "django"),
+    # Laravel
+    (re.compile(r"Route::(get|post|put|delete|patch|any|resource)\(\s*['\"]([^'\"]+)['\"]"),
+     "laravel"),
+    # Express
+    (re.compile(r"\b(?:app|router|server)\.(get|post|put|delete|patch|all|use)\(\s*['\"]([^'\"]+)['\"]"),
+     "express"),
+]
+
+SECURITY_PATTERNS = [
+    ("hardcoded-secret", "high",
+     re.compile(r"(?i)[\w-]*(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*['\"]([^'\"]{4,})['\"]"),
+     "Hardcoded credential/secret in source"),
+    ("sql-string-concatenation", "high",
+     re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
+     "SQL built by string concatenation/interpolation (injection risk)"),
+    ("sql-string-concatenation", "high",
+     re.compile(r"(?i)\b(query|execute|exec_query|mysql_query|mysqli_query)\s*\([^\n]*(\+\s*\w|\.\s*\$|\$\w+\s*\.|%\s*\w)"),
+     "Query call with concatenated/interpolated string"),
+    ("eval-exec", "high",
+     re.compile(r"(?<![\w.])(eval|exec)\s*\("),
+     "eval/exec on (potentially) dynamic input"),
+    ("weak-password-hash", "high",
+     re.compile(r"(?i)\b(md5|sha1)\s*\([^\n]*(pass|pwd)"),
+     "md5/sha1 used for password hashing (fast hash, no salt/KDF)"),
+    ("weak-hash", "medium",
+     re.compile(r"(?i)(hashlib\.(md5|sha1)\s*\(|\b(md5|sha1)\s*\()"),
+     "md5/sha1 weak hash"),
+    ("unsanitized-echo", "high",
+     re.compile(r"\b(echo|print)\b[^\n]*\$_(GET|POST|REQUEST|COOKIE)\b"),
+     "Unsanitized request data echoed (XSS risk)"),
+    ("pickle-loads", "high",
+     re.compile(r"\bpickle\.(loads?|Unpickler)\s*\("),
+     "pickle deserialization (arbitrary code execution if input untrusted)"),
+    ("php-unserialize", "medium",
+     re.compile(r"\bunserialize\s*\("),
+     "PHP unserialize (object injection if input untrusted)"),
+    ("shell-injection-shape", "medium",
+     re.compile(r"(?i)\b(os\.system|shell_exec|passthru)\s*\([^\n]*(\+|\.|\$\w)"),
+     "Shell command built from dynamic string"),
+]
+PLACEHOLDER_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|xxxx|test|dummy|sample|\$\{|os\.environ|getenv")
+
+BUSINESS_KEYWORDS = re.compile(
+    r"(?i)\b(price|pricing|discount|tax|vat|total|subtotal|fee|charge|rate|"
+    r"status|state|role|permission|admin|limit|threshold|minimum|maximum|"
+    r"eligible|approve|reject|pending|shipped|cancelled|canceled|refund|"
+    r"inventory|stock|quantity|balance|credit|debit|invoice|payment)\b")
+
+
+def _rel(root: Path, p: Path) -> str:
+    try:
+        return str(p.relative_to(root))
+    except ValueError:
+        return str(p)
+
+
+def _read(p: Path) -> str | None:
+    try:
+        if p.stat().st_size > MAX_FILE_BYTES:
+            return None
+        data = p.read_bytes()
+    except OSError:
+        return None
+    if b"\x00" in data[:4096]:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _version_tuple(spec: str) -> tuple[int, ...] | None:
+    m = re.search(r"(\d+(?:\.\d+){0,3})", spec or "")
+    if not m:
+        return None
+    return tuple(int(x) for x in m.group(1).split("."))
+
+
+def eol_flag(name: str, spec: str) -> dict | None:
+    key = name.strip().lower()
+    if key not in KNOWN_EOL:
+        return None
+    limit, note = KNOWN_EOL[key]
+    ver = _version_tuple(spec)
+    if ver is None:
+        return None
+    padded = ver + (0,) * (len(limit) - len(ver))
+    if padded[:len(limit)] < limit:
+        return {"risk": "eol", "note": note, "confidence": "high"}
+    return None
+
+
+def _parse_sql_schema(text: str, rel: str) -> list[dict]:
+    tables = []
+    for m in re.finditer(
+            r"(?is)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`\"']?([\w.]+)[`\"']?\s*\((.*?)\)\s*(?:ENGINE|;|$)",
+            text):
+        name, body = m.group(1).split(".")[-1], m.group(2)
+        start_line = text[:m.start()].count("\n") + 1
+        columns, fks, pk = [], [], []
+        # split top-level commas
+        parts, depth, cur = [], 0, ""
+        for ch in body:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            if ch == "," and depth == 0:
+                parts.append(cur); cur = ""
+            else:
+                cur += ch
+        if cur.strip():
+            parts.append(cur)
+        for part in parts:
+            s = " ".join(part.split())
+            up = s.upper()
+            fk = re.search(r"(?i)FOREIGN\s+KEY\s*\(\s*[`\"']?(\w+)[`\"']?\s*\)\s*REFERENCES\s+[`\"']?([\w.]+)[`\"']?\s*\(\s*[`\"']?(\w+)", s)
+            if fk:
+                fks.append({"column": fk.group(1), "references_table": fk.group(2).split(".")[-1],
+                            "references_column": fk.group(3)})
+                continue
+            if up.startswith(("PRIMARY KEY", "KEY ", "INDEX", "UNIQUE", "CONSTRAINT", "CHECK")):
+                pk_m = re.search(r"(?i)PRIMARY\s+KEY\s*\(([^)]+)\)", s)
+                if pk_m:
+                    pk = [c.strip(" `\"'") for c in pk_m.group(1).split(",")]
+                continue
+            cm = re.match(r"[`\"']?(\w+)[`\"']?\s+([A-Za-z]+(?:\s*\([^)]*\))?)", s)
+            if cm:
+                col = {"name": cm.group(1), "type": cm.group(2).strip(),
+                       "primary_key": "PRIMARY KEY" in up,
+                       "not_null": "NOT NULL" in up}
+                ref = re.search(r"(?i)REFERENCES\s+[`\"']?([\w.]+)[`\"']?\s*\(\s*[`\"']?(\w+)", s)
+                if ref:
+                    fks.append({"column": col["name"],
+                                "references_table": ref.group(1).split(".")[-1],
+                                "references_column": ref.group(2)})
+                columns.append(col)
+        for c in columns:
+            if c["name"] in pk:
+                c["primary_key"] = True
+        tables.append({"name": name, "columns": columns, "foreign_keys": fks,
+                       "file": rel, "line": start_line, "confidence": "high"})
+    return tables
+
+
+def _parse_dependencies(root: Path, files: list[Path]) -> list[dict]:
+    deps = []
+    for p in files:
+        rel, name = _rel(root, p), p.name
+        text = _read(p)
+        if text is None:
+            continue
+        if name == "requirements.txt" or (name.startswith("requirements") and name.endswith(".txt")):
+            for i, raw in enumerate(text.splitlines(), 1):
+                line = raw.split("#")[0].strip()
+                if not line or line.startswith("-"):
+                    continue
+                m = re.match(r"([A-Za-z0-9_.\-]+)\s*(.*)", line)
+                if m:
+                    deps.append(_dep(m.group(1), m.group(2).strip() or "(unpinned)",
+                                     rel, i, "pip"))
+        elif name == "package.json":
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            for section in ("dependencies", "devDependencies"):
+                for dep_name, spec in sorted((data.get(section) or {}).items()):
+                    deps.append(_dep(dep_name, str(spec), rel, _find_line(text, dep_name), "npm"))
+            engines = data.get("engines") or {}
+            if engines.get("node"):
+                deps.append(_dep("node", str(engines["node"]), rel,
+                                 _find_line(text, "node"), "runtime"))
+        elif name == "composer.json":
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            for section in ("require", "require-dev"):
+                for dep_name, spec in sorted((data.get(section) or {}).items()):
+                    kind = "runtime" if dep_name == "php" else "composer"
+                    deps.append(_dep(dep_name, str(spec), rel, _find_line(text, dep_name), kind))
+        elif name in ("Pipfile", "pyproject.toml") and "python" in text.lower():
+            m = re.search(r"(?i)python[\"']?\s*[=:]\s*[\"']([^\"']+)[\"']", text)
+            if m:
+                deps.append(_dep("python", m.group(1), rel,
+                                 text[:m.start()].count("\n") + 1, "runtime"))
+    return sorted(deps, key=lambda d: (d["file"], d["line"], d["name"]))
+
+
+def _find_line(text: str, needle: str) -> int:
+    for i, line in enumerate(text.splitlines(), 1):
+        if needle in line:
+            return i
+    return 1
+
+
+def _dep(name: str, spec: str, rel: str, line: int, ecosystem: str) -> dict:
+    d = {"name": name, "spec": spec, "file": rel, "line": line,
+         "ecosystem": ecosystem, "confidence": "high"}
+    flag = eol_flag(name, spec)
+    if flag:
+        d.update(flag)
+    return d
+
+
+def _git_archaeology(root: Path) -> dict | None:
+    if not (root / ".git").exists():
+        return None
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "log", "--no-color",
+             "--pretty=format:%H|%an|%ad", "--date=short", "--name-only"],
+            capture_output=True, text=True, timeout=30, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return {"error": "git log failed or timed out", "confidence": "low"}
+    if out.returncode != 0:
+        return {"error": (out.stderr or "git log failed").strip()[:200],
+                "confidence": "low"}
+    commits, authors, dates, churn = 0, Counter(), [], Counter()
+    for line in out.stdout.splitlines():
+        if re.match(r"^[0-9a-f]{7,40}\|", line):
+            commits += 1
+            parts = line.split("|")
+            if len(parts) >= 3:
+                authors[parts[1]] += 1
+                dates.append(parts[2])
+        elif line.strip():
+            churn[line.strip()] += 1
+    if commits == 0:
+        return {"commit_count": 0, "confidence": "medium"}
+    return {
+        "commit_count": commits,
+        "first_commit": min(dates) if dates else None,
+        "last_commit": max(dates) if dates else None,
+        "authors": [{"name": n, "commits": c} for n, c in authors.most_common()],
+        "author_count": len(authors),
+        "hotspots": [{"file": f, "changes": c} for f, c in churn.most_common(15)],
+        "confidence": "high",
+    }
+
+
+def scan(root: str | Path) -> dict:
+    root = Path(root).expanduser().resolve()
+    if not root.exists():
+        raise FileNotFoundError(f"path does not exist: {root}")
+    if root.is_file():
+        files = [root]
+        base = root.parent
+    else:
+        base = root
+        files = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            for fn in sorted(filenames):
+                files.append(Path(dirpath) / fn)
+        files.sort()
+
+    languages: dict[str, dict] = {}
+    entry_points, routes, symbols, tables = [], [], [], []
+    security, business, modules_map = [], [], defaultdict(list)
+    imports: list[dict] = []
+    total_lines = total_loc = 0
+    scanned = 0
+
+    for p in files:
+        rel = _rel(base, p)
+        lang = LANGUAGES.get(p.suffix.lower(), "Other")
+        text = _read(p)
+        if text is None:
+            continue
+        scanned += 1
+        lines = text.splitlines()
+        loc = sum(1 for ln in lines if ln.strip())
+        total_lines += len(lines); total_loc += loc
+        entry = languages.setdefault(lang, {"files": 0, "lines": 0, "loc": 0})
+        entry["files"] += 1; entry["lines"] += len(lines); entry["loc"] += loc
+
+        module = rel.split("/")[0] if "/" in rel else "(root)"
+        if p.suffix.lower() in CODE_EXTS or p.name in ENTRY_NAMES:
+            modules_map[module].append(rel)
+
+        if p.name in ENTRY_NAMES:
+            entry_points.append({"file": rel, "line": 1, "kind": "conventional-name",
+                                 "confidence": "medium",
+                                 "evidence": f"{rel}:1"})
+        for i, line in enumerate(lines, 1):
+            if "__name__" in line and "__main__" in line:
+                entry_points.append({"file": rel, "line": i, "kind": "python-main-guard",
+                                     "confidence": "high", "evidence": f"{rel}:{i}"})
+            if re.search(r"\bapp\.run\s*\(", line):
+                entry_points.append({"file": rel, "line": i, "kind": "flask-run",
+                                     "confidence": "high", "evidence": f"{rel}:{i}"})
+
+            for pat, framework in ROUTE_PATTERNS:
+                for m in pat.finditer(line):
+                    method = m.group(1).upper()
+                    if method == "ROUTE":
+                        methods = m.group(3) if m.lastindex and m.lastindex >= 3 else None
+                        method = ",".join(re.findall(r"[A-Za-z]+", methods)).upper() if methods else "GET"
+                    elif method in ("PATH", "RE_PATH", "URL"):
+                        method = "ANY"
+                    routes.append({"method": method, "path": m.group(2),
+                                   "framework": framework, "file": rel, "line": i,
+                                   "confidence": "high", "evidence": f"{rel}:{i}"})
+
+            stripped = line.strip()
+            if not stripped.startswith(("#", "//", "*", "--")):
+                seen_kinds = set()
+                for kind, severity, pat, desc in SECURITY_PATTERNS:
+                    if kind in seen_kinds:
+                        continue
+                    m = pat.search(line)
+                    if not m:
+                        continue
+                    if kind == "hardcoded-secret" and PLACEHOLDER_RE.search(m.group(2)):
+                        continue
+                    # weak-hash is subsumed by weak-password-hash on same line
+                    if kind == "weak-hash" and "weak-password-hash" in seen_kinds:
+                        continue
+                    seen_kinds.add(kind)
+                    security.append({"kind": kind, "severity": severity,
+                                     "description": desc, "file": rel, "line": i,
+                                     "evidence": f"{rel}:{i}",
+                                     "snippet": stripped[:160],
+                                     "confidence": "high" if severity == "high" else "medium"})
+
+            if (re.search(r"\b(if|elif|while|case|when)\b", line)
+                    and BUSINESS_KEYWORDS.search(line)) or \
+               (BUSINESS_KEYWORDS.search(line) and re.search(r"['\"](pending|approved|rejected|shipped|cancelled|active|inactive|paid|unpaid)['\"]", line, re.I)):
+                business.append({"file": rel, "line": i, "evidence": f"{rel}:{i}",
+                                 "snippet": stripped[:160], "confidence": "medium"})
+
+            imp = re.match(r"\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", line)
+            if imp and p.suffix == ".py":
+                imports.append({"from_file": rel, "to": imp.group(1) or imp.group(2),
+                                "line": i, "evidence": f"{rel}:{i}"})
+            imp2 = re.search(r"(?:require|include)(?:_once)?\s*\(?\s*['\"]([^'\"]+)['\"]", line)
+            if imp2 and p.suffix == ".php":
+                imports.append({"from_file": rel, "to": imp2.group(1),
+                                "line": i, "evidence": f"{rel}:{i}"})
+            imp3 = re.search(r"(?:require\(\s*['\"]([^'\"]+)['\"]|from\s+['\"]([^'\"]+)['\"])", line)
+            if imp3 and p.suffix.lower() in (".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx"):
+                imports.append({"from_file": rel, "to": imp3.group(1) or imp3.group(2),
+                                "line": i, "evidence": f"{rel}:{i}"})
+
+        if p.suffix.lower() == ".py":
+            try:
+                tree = ast.parse(text)  # parse only — never executed
+            except SyntaxError as exc:
+                symbols.append({"kind": "parse-error", "name": p.name, "file": rel,
+                                "line": exc.lineno or 1, "confidence": "high",
+                                "evidence": f"{rel}:{exc.lineno or 1}",
+                                "detail": f"Python syntax error (possibly Python 2): {exc.msg}"})
+                tree = None
+            if tree is not None:
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        symbols.append({
+                            "kind": "function", "name": node.name, "file": rel,
+                            "line": node.lineno,
+                            "args": [a.arg for a in node.args.args],
+                            "decorators": [ast.unparse(d)[:80] for d in node.decorator_list],
+                            "doc": (ast.get_docstring(node) or "").splitlines()[0][:120]
+                                   if ast.get_docstring(node) else "",
+                            "confidence": "high", "evidence": f"{rel}:{node.lineno}"})
+                    elif isinstance(node, ast.ClassDef):
+                        symbols.append({
+                            "kind": "class", "name": node.name, "file": rel,
+                            "line": node.lineno,
+                            "bases": [ast.unparse(b)[:60] for b in node.bases],
+                            "confidence": "high", "evidence": f"{rel}:{node.lineno}"})
+
+        if p.suffix.lower() == ".sql":
+            tables.extend(_parse_sql_schema(text, rel))
+
+    # dedupe entry points / routes / security
+    def dedupe(items, keys):
+        seen, out = set(), []
+        for it in items:
+            k = tuple(it.get(x) for x in keys)
+            if k not in seen:
+                seen.add(k); out.append(it)
+        return out
+
+    entry_points = dedupe(sorted(entry_points, key=lambda x: (x["file"], x["line"])),
+                          ("file", "line", "kind"))
+    routes = dedupe(sorted(routes, key=lambda x: (x["file"], x["line"], x["path"])),
+                    ("file", "line", "method", "path"))
+    security = dedupe(sorted(security, key=lambda x: (x["file"], x["line"], x["kind"])),
+                      ("file", "line", "kind"))
+    symbols.sort(key=lambda x: (x["file"], x["line"], x["name"]))
+    tables.sort(key=lambda x: (x["file"], x["line"], x["name"]))
+    business = dedupe(sorted(business, key=lambda x: (x["file"], x["line"])),
+                      ("file", "line"))[:200]
+    deps = _parse_dependencies(base, files)
+    git = _git_archaeology(base) if base.is_dir() else None
+
+    modules = [{"name": name, "files": sorted(fs), "file_count": len(fs)}
+               for name, fs in sorted(modules_map.items())]
+
+    unknowns = []
+    if not routes:
+        unknowns.append("No HTTP routes detected — app may use a framework/pattern not covered, or be a CLI/library.")
+    if not tables:
+        unknowns.append("No SQL DDL found — schema may live in a live DB, ORM models, or migrations not present.")
+    if not entry_points:
+        unknowns.append("No conventional entry point detected.")
+    if git is None:
+        unknowns.append("No .git directory — age, authorship and churn hotspots unknown.")
+    if any(s["kind"] == "parse-error" for s in symbols):
+        unknowns.append("Some Python files failed to parse (possibly Python 2 syntax) — symbols there are incomplete.")
+    unknowns.append("Runtime behavior, config/env values, and external services cannot be known from static analysis alone.")
+
+    return {
+        "tool": "legacyforge", "version": "0.1.0", "root": str(base),
+        "file_count": scanned, "total_lines": total_lines, "total_loc": total_loc,
+        "languages": dict(sorted(languages.items(), key=lambda kv: -kv[1]["loc"])),
+        "entry_points": entry_points, "routes": routes, "symbols": symbols,
+        "tables": tables, "dependencies": deps,
+        "eol_dependencies": [d for d in deps if d.get("risk") == "eol"],
+        "security_findings": security, "business_rule_candidates": business,
+        "modules": modules, "imports": imports, "git": git, "unknowns": unknowns,
+    }

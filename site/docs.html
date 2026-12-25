@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>legacyforge docs</title><meta name="description" content="Install, commands, and confidence levels for legacyforge.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon.png" type="image/png" sizes="64x64">
+<meta property="og:type" content="website"><meta property="og:title" content="legacyforge docs">
+<meta property="og:description" content="Install, commands, and confidence levels for legacyforge.">
+<meta property="og:url" content="https://bilal-junaid-jiwani.github.io/legacyforge/">
+<meta property="og:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="legacyforge docs">
+<meta name="twitter:description" content="Install, commands, and confidence levels for legacyforge.">
+<meta name="twitter:image" content="https://bilal-junaid-jiwani.github.io/legacyforge/og.png">
+<link rel="stylesheet" href="assets/style.css"></head><body>
+<nav><div class="wrap"><a class="brand" href="index.html"><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><path d="M16 54V32a16 16 0 0 1 6-12.4l3.5 5-5 4.5 4.5 3.5-6 3V54z" fill="#f4f4f5"/><path d="M48 54V32a16 16 0 0 0-16-16v9a7 7 0 0 1 7 7v22z" fill="#f59e0b"/><rect x="10" y="54" width="44" height="4" rx="1" fill="#f4f4f5"/></svg>legacyforge</a>
+<div class="links"><a href="docs.html">Docs</a><a href="methodology.html" class="hide-m">Methodology</a><a href="https://pypi.org/project/legacyforge/">PyPI</a><a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a></div></div></nav>
+
+<section><div class="wrap doc">
+<h1>Documentation</h1>
+<p>legacyforge turns a legacy codebase into an evidence-cited inventory, documentation set, characterization-test scaffold, modernization plan, and agent context packs. It is static analysis only: scanned code is never executed.</p>
+<h2>Install</h2><pre>pip install legacyforge        # or: pipx install legacyforge
+legacyforge --help</pre>
+<p>Requires Python ≥ 3.10. No third-party dependencies; works fully offline.</p>
+<h2>60-second tour (bundled demo)</h2>
+<pre>git clone https://github.com/Bilal-Junaid-Jiwani/legacyforge
+cd legacyforge
+legacyforge scan examples/legacy-shop
+legacyforge docs examples/legacy-shop --out shop-docs --lang ur
+legacyforge tests examples/legacy-shop --out shop-tests
+legacyforge plan examples/legacy-shop --out shop-plan.md
+legacyforge context examples/legacy-shop --out shop-context</pre>
+<h2>Commands</h2>
+<h2>scan</h2><p><span class="mono">legacyforge scan &lt;path&gt; [--json]</span> — deterministic inventory: languages and LOC, entry points, routes (Flask, FastAPI, Django, Laravel, Express), Python AST functions/classes, database schema from SQL DDL (tables, columns, foreign keys), dependencies with end-of-life flags, git archaeology when a <span class="mono">.git</span> directory is present, and security findings. Every finding includes <span class="mono">file:line</span> evidence and a confidence level. <span class="mono">--json</span> emits machine-readable output.</p>
+<h2>docs</h2><p><span class="mono">legacyforge docs &lt;path&gt; --out DIR [--lang en|ur]</span> — cited markdown: overview, architecture with a Mermaid module graph, API reference, database with a Mermaid ERD, business-rule candidates, security report, and <span class="mono">unknowns.md</span>. <span class="mono">--lang ur</span> adds a Roman Urdu executive summary.</p>
+<h2>tests</h2><p><span class="mono">legacyforge tests &lt;path&gt; --out DIR</span> — import-safe golden-master pytest scaffold with TODO-marked golden assertions, so refactoring cannot silently change behavior. Fill in the golden values from the running system you trust.</p>
+<h2>plan</h2><p><span class="mono">legacyforge plan &lt;path&gt; [--out FILE]</span> — strangler-fig modernization roadmap, executive ROI summary, and atomic YAML task specs (one per module/route group) with acceptance criteria and rollback notes.</p>
+<h2>context</h2><p><span class="mono">legacyforge context &lt;path&gt; --out DIR</span> — per-module context packs plus an <span class="mono">AGENTS.md</span> export so coding agents work from evidence.</p>
+<h2>Confidence levels</h2>
+<ul><li><b>high</b> — direct syntactic evidence (AST node, DDL statement, explicit route decorator).</li>
+<li><b>medium</b> — strong convention or pattern match (conventional entry-point names, framework idioms).</li>
+<li><b>low</b> — heuristic lead; verify before acting.</li></ul>
+<p>Anything static analysis cannot know — runtime behavior, environment values, external services — is reported under unknowns, never guessed.</p>
+</div></section>
+
+<footer><div class="wrap"><span>legacyforge v0.1.0 · MIT · by Bilal Junaid Jiwani</span>
+<a href="docs.html">Docs</a><a href="methodology.html">Methodology &amp; lawful use</a>
+<a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a><a href="https://pypi.org/project/legacyforge/">PyPI</a></div></footer>
+<script>const io=new IntersectionObserver(e=>e.forEach(x=>x.isIntersecting&&x.target.classList.add('in')),{threshold:.12});document.querySelectorAll('.reveal').forEach(el=>io.observe(el))</script>
+</body></html>

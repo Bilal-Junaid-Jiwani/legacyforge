@@ -1,0 +1,269 @@
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from legacyforge import __version__
+from legacyforge.cli import main
+from legacyforge.generators import (generate_context, generate_docs,
+                                    generate_plan, generate_tests, task_to_yaml)
+from legacyforge.scanner import eol_flag, scan
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "examples" / "legacy-shop"
+
+
+def run_cli(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        try:
+            code = main(argv)
+        except SystemExit as exc:
+            code = exc.code
+    return code, out.getvalue(), err.getvalue()
+
+
+class ScanTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = scan(EXAMPLE)
+
+    def test_version(self):
+        self.assertEqual(__version__, "0.1.0")
+
+    def test_languages_and_loc(self):
+        for lang in ("Python", "PHP", "SQL", "JavaScript"):
+            self.assertIn(lang, self.s["languages"])
+            self.assertGreater(self.s["languages"][lang]["loc"], 0)
+        self.assertGreater(self.s["total_loc"], 50)
+
+    def test_entry_points(self):
+        files = {e["file"] for e in self.s["entry_points"]}
+        self.assertIn("index.php", files)
+        self.assertIn("app.py", files)
+        self.assertTrue(all(":" in e["evidence"] for e in self.s["entry_points"]))
+
+    def test_routes_all_frameworks(self):
+        paths = {(r["method"], r["path"]) for r in self.s["routes"]}
+        self.assertIn(("GET,POST", "/products"), paths)          # Flask
+        self.assertIn(("GET", "/orders/<int:order_id>"), paths)  # FastAPI-style
+        self.assertIn(("GET", "/shop/products"), paths)          # Laravel
+        self.assertIn(("POST", "/api/orders"), paths)            # Express
+        self.assertTrue(all(r["confidence"] == "high" for r in self.s["routes"]))
+
+    def test_django_routes(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "urls.py").write_text(
+                "from django.urls import path, re_path\n"
+                "urlpatterns = [path('items/', v), re_path(r'^old/$', w)]\n")
+            s = scan(td)
+            self.assertEqual({r["path"] for r in s["routes"]}, {"items/", "^old/$"})
+
+    def test_python_ast_symbols(self):
+        names = {(x["kind"], x["name"]) for x in self.s["symbols"]}
+        self.assertIn(("function", "list_products"), names)
+        self.assertIn(("class", "OrderService"), names)
+        fn = next(x for x in self.s["symbols"] if x["name"] == "total_with_tax")
+        self.assertEqual(fn["args"], ["self", "subtotal", "tax_rate"])
+
+    def test_schema_tables_columns_fks(self):
+        tables = {t["name"]: t for t in self.s["tables"]}
+        self.assertEqual(set(tables), {"customers", "products", "orders", "order_items"})
+        cols = {c["name"]: c for c in tables["customers"]["columns"]}
+        self.assertTrue(cols["id"]["primary_key"])
+        self.assertTrue(cols["email"]["not_null"])
+        fk = tables["orders"]["foreign_keys"][0]
+        self.assertEqual((fk["column"], fk["references_table"]), ("customer_id", "customers"))
+        self.assertEqual(len(tables["order_items"]["foreign_keys"]), 2)
+
+    def test_dependencies_and_eol(self):
+        names = {d["name"].lower() for d in self.s["dependencies"]}
+        self.assertTrue({"flask", "jquery", "php", "laravel/framework"} <= names)
+        eol = {d["name"].lower() for d in self.s["eol_dependencies"]}
+        self.assertTrue({"flask", "jquery", "php", "node"} <= eol)
+
+    def test_eol_flag_unit(self):
+        self.assertIsNotNone(eol_flag("php", "^7.2"))
+        self.assertIsNone(eol_flag("php", "^8.2"))
+        self.assertIsNotNone(eol_flag("jquery", "1.12.4"))
+        self.assertIsNone(eol_flag("unknown-pkg", "0.1"))
+
+    def test_security_findings(self):
+        kinds = {f["kind"] for f in self.s["security_findings"]}
+        for expected in ("hardcoded-secret", "sql-string-concatenation", "eval-exec",
+                         "weak-password-hash", "unsanitized-echo", "pickle-loads"):
+            self.assertIn(expected, kinds)
+        for f in self.s["security_findings"]:
+            self.assertRegex(f["evidence"], r"^.+:\d+$")
+            self.assertIn(f["confidence"], ("high", "medium", "low"))
+
+    def test_business_rule_candidates(self):
+        self.assertTrue(self.s["business_rule_candidates"])
+        self.assertTrue(all(":" in b["evidence"]
+                            for b in self.s["business_rule_candidates"]))
+
+    def test_deterministic(self):
+        again = scan(EXAMPLE)
+        self.assertEqual(json.dumps(self.s, sort_keys=True),
+                         json.dumps(again, sort_keys=True))
+
+    def test_never_executes_scanned_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td, "PWNED")
+            Path(td, "evil.py").write_text(
+                f"open({str(marker)!r}, 'w').write('x')\n"
+                "import os; os.system('echo hi')\n")
+            scan(td)
+            self.assertFalse(marker.exists())
+
+    def test_git_archaeology(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*a):
+                subprocess.run(["git", "-C", td, *a], check=True,
+                               capture_output=True)
+            git("init", "-q")
+            git("config", "user.email", "t@example.com")
+            git("config", "user.name", "Tester")
+            Path(td, "a.py").write_text("x = 1\n")
+            git("add", "."); git("commit", "-qm", "one")
+            Path(td, "a.py").write_text("x = 2\n")
+            git("add", "."); git("commit", "-qm", "two")
+            g = scan(td)["git"]
+            self.assertEqual(g["commit_count"], 2)
+            self.assertEqual(g["authors"][0]["name"], "Tester")
+            self.assertEqual(g["hotspots"][0]["file"], "a.py")
+
+    def test_missing_path_raises(self):
+        with self.assertRaises(FileNotFoundError):
+            scan("/nonexistent-legacyforge-path")
+
+
+class GeneratorTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.s = scan(EXAMPLE)
+
+    def test_docs_and_citations(self):
+        with tempfile.TemporaryDirectory() as td:
+            written = generate_docs(self.s, Path(td))
+            names = {p.name for p in written}
+            self.assertEqual(names, {"index.md", "architecture.md", "api.md",
+                                     "database.md", "business-rules.md",
+                                     "security.md", "unknowns.md"})
+            api = Path(td, "api.md").read_text()
+            self.assertIn("/products", api)
+            self.assertRegex(api, r"app\.py:\d+")
+            db = Path(td, "database.md").read_text()
+            self.assertIn("erDiagram", db)
+            self.assertIn("customers", db)
+            arch = Path(td, "architecture.md").read_text()
+            self.assertIn("```mermaid", arch)
+            sec = Path(td, "security.md").read_text()
+            self.assertIn("index.php:", sec)
+
+    def test_docs_urdu(self):
+        with tempfile.TemporaryDirectory() as td:
+            generate_docs(self.s, Path(td), lang="ur")
+            index = Path(td, "index.md").read_text()
+            self.assertIn("Roman Urdu", index)
+            self.assertIn("security findings", index)
+
+    def test_tests_scaffold_import_safe(self):
+        with tempfile.TemporaryDirectory() as td:
+            written = generate_tests(self.s, Path(td))
+            text = Path(td, "test_characterization.py").read_text()
+            self.assertIn("TODO", text)
+            self.assertIn("pytest.skip", text)
+            self.assertIn("test_golden_list_products", text)
+            self.assertNotIn("from app import", text)
+            self.assertNotIn("import app", text)
+            compile(text, "test_characterization.py", "exec")  # syntax only
+            routes = Path(td, "test_routes_golden.py").read_text()
+            self.assertIn("test_route_", routes)
+            self.assertTrue(all(p.exists() for p in written))
+
+    def test_plan_and_yaml(self):
+        md, tasks = generate_plan(self.s)
+        self.assertIn("Strangler", md)
+        self.assertIn("ROI", md)
+        self.assertIn("person-days", md)
+        self.assertGreaterEqual(len(tasks), 4)
+        for t in tasks:
+            y = task_to_yaml(t)
+            self.assertIn(f"id: {t['id']}", y)
+            self.assertIn("acceptance_criteria:", y)
+            self.assertIn("rollback:", y)
+            self.assertNotIn("\t", y)
+
+    def test_context_packs(self):
+        with tempfile.TemporaryDirectory() as td:
+            written = generate_context(self.s, Path(td))
+            agents = Path(td, "AGENTS.md").read_text()
+            self.assertIn("Risks", agents)
+            self.assertIn("Unknowns", agents)
+            self.assertTrue((Path(td) / "modules").is_dir())
+            self.assertGreaterEqual(len(written), 3)
+
+
+class CliTests(unittest.TestCase):
+    def test_scan_human_exit_0(self):
+        code, out, _ = run_cli(["scan", str(EXAMPLE)])
+        self.assertEqual(code, 0)
+        self.assertIn("Languages:", out)
+        self.assertIn("Security findings:", out)
+
+    def test_scan_json(self):
+        code, out, _ = run_cli(["scan", str(EXAMPLE), "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["tool"], "legacyforge")
+        self.assertTrue(data["routes"])
+
+    def test_missing_path_exit_2(self):
+        code, _, err = run_cli(["scan", "/nonexistent-legacyforge-path"])
+        self.assertEqual(code, 2)
+        self.assertIn("error", err)
+
+    def test_no_args_exit_2(self):
+        code, _, _ = run_cli([])
+        self.assertEqual(code, 2)
+
+    def test_version(self):
+        code, out, _ = run_cli(["--version"])
+        self.assertEqual(code, 0)
+        self.assertIn("0.1.0", out)
+
+    def test_docs_tests_context_plan_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            code, _, _ = run_cli(["docs", str(EXAMPLE), "--out", str(td / "d"),
+                                  "--lang", "ur"])
+            self.assertEqual(code, 0)
+            self.assertTrue((td / "d" / "index.md").exists())
+            code, _, _ = run_cli(["tests", str(EXAMPLE), "--out", str(td / "t")])
+            self.assertEqual(code, 0)
+            self.assertTrue((td / "t" / "test_characterization.py").exists())
+            code, _, _ = run_cli(["context", str(EXAMPLE), "--out", str(td / "c")])
+            self.assertEqual(code, 0)
+            self.assertTrue((td / "c" / "AGENTS.md").exists())
+            code, _, _ = run_cli(["plan", str(EXAMPLE), "--out", str(td / "plan.md")])
+            self.assertEqual(code, 0)
+            self.assertTrue((td / "plan.md").exists())
+            yamls = list((td / "tasks").glob("*.yaml"))
+            self.assertGreaterEqual(len(yamls), 4)
+            self.assertIn("acceptance_criteria", yamls[0].read_text())
+
+    def test_plan_stdout(self):
+        code, out, _ = run_cli(["plan", str(EXAMPLE)])
+        self.assertEqual(code, 0)
+        self.assertIn("atomic YAML", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

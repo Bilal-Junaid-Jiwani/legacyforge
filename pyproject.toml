@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "legacyforge"
+version = "0.1.0"
+description = "Evidence-first legacy codebase resurrection: inventory, cited docs, characterization tests, strangler-fig plan, agent context. Static analysis only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Bilal Junaid Jiwani" }]
+keywords = ["legacy", "modernization", "static-analysis", "documentation", "characterization-tests", "strangler-fig"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development :: Documentation",
+]
+
+[project.scripts]
+legacyforge = "legacyforge.cli:main"
+
+[project.urls]
+Homepage = "https://bilal-junaid-jiwani.github.io/legacyforge/"
+Documentation = "https://bilal-junaid-jiwani.github.io/legacyforge/docs.html"
+Repository = "https://github.com/Bilal-Junaid-Jiwani/legacyforge"
+
+[tool.setuptools.packages.find]
+where = ["src"]
