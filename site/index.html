@@ -15,7 +15,7 @@
 
 <header class="hero"><div class="wrap hero-grid">
 <div>
-<span class="badge">v0.1.1 · static analysis only · zero dependencies</span>
+<span class="badge">v0.1.2 · static analysis only · zero dependencies</span>
 <h1>The old system nobody dares touch, <span class="amber">mapped with evidence.</span></h1>
 <p class="sub">Point legacyforge at a legacy codebase. Get a cited inventory, docs, characterization tests, and a strangler-fig plan in about a minute, offline.</p>
 <div class="install"><span class="dollar">$</span> pip install legacyforge</div>
@@ -66,7 +66,7 @@ from static analysis alone.</span></pre></div>
 <p class="lede">You just inherited a PHP/Python/JS system with no docs and a production database. legacyforge gives you the map before you touch anything.</p>
 <div class="grid2">
 <div class="card tall"><h3>Evidence, not vibes</h3><p>Routes from Flask, FastAPI, Django, Laravel, and Express. Tables, columns, and foreign keys from SQL DDL. Python symbols from the AST. Every finding carries <code>file:line</code>, a snippet, severity, and confidence — and anything static analysis cannot prove is listed as an unknown instead of being invented.</p><p style="margin-top:12px">End-of-life risk is flagged where it lives: PHP &lt; 8, Python 2, old jQuery, unsupported Flask, and more, each tied to the manifest line that pins it.</p></div>
-<div class="card"><h3>Security findings with receipts</h3><p>Hardcoded secrets, SQL string concatenation, <code>eval</code>/<code>exec</code>, md5 password hashing, unsanitized <code>$_GET</code> echo, <code>pickle.loads</code> — located, not lectured. Secret values in snippets are masked as <code>[REDACTED]</code>, never republished.</p></div>
+<div class="card"><h3>Security findings with receipts</h3><p>Hardcoded secrets, SQL string concatenation, <code>eval</code>/<code>exec</code>, md5 password hashing, unsanitized <code>$_GET</code> echo, <code>pickle.loads</code> — located, not lectured. Provider credentials (AWS, GitHub, Slack, Google, Stripe, AI-provider tokens, JWTs, private keys) are caught by shape, and secret values in snippets are masked as <code>[REDACTED]</code>, never republished.</p></div>
 <div class="card"><h3>Docs owners can read</h3><p>Mermaid module graph and ERD, API reference, business-rule candidates. <code>--lang ur</code> adds a Roman Urdu executive summary for non-technical owners.</p></div>
 <div class="card"><h3>Refactor behind a safety net</h3><p>Import-safe characterization tests with TODO-marked golden assertions, then a strangler-fig plan whose tasks carry acceptance criteria and rollback notes.</p></div>
 <div class="card"><h3>Agent-ready context</h3><p>Per-module context packs and an <code>AGENTS.md</code> export, so your coding agent works from the same evidence you do.</p></div>
@@ -98,7 +98,7 @@ from static analysis alone.</span></pre></div>
 <div class="cta-row"><a class="btn" href="https://pypi.org/project/legacyforge/">Install from PyPI</a><a class="btn ghost" href="methodology.html">How it works</a></div>
 </div></section>
 
-<footer><div class="wrap"><span>legacyforge v0.1.1 · MIT · by Bilal Junaid Jiwani</span>
+<footer><div class="wrap"><span>legacyforge v0.1.2 · MIT · by Bilal Junaid Jiwani</span>
 <a href="docs.html">Docs</a><a href="methodology.html">Methodology &amp; lawful use</a>
 <a href="https://github.com/Bilal-Junaid-Jiwani/legacyforge">GitHub</a><a href="https://pypi.org/project/legacyforge/">PyPI</a></div></footer>
 <script>const io=new IntersectionObserver(e=>e.forEach(x=>x.isIntersecting&&x.target.classList.add('in')),{threshold:.12});document.querySelectorAll('.reveal').forEach(el=>io.observe(el))</script>

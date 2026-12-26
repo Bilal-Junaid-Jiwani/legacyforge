@@ -78,7 +78,31 @@ ROUTE_PATTERNS = [
      "express"),
 ]
 
+# Provider credential formats are recognizable by shape alone, whatever the
+# variable is called (`aws = "AKIA..."`, `x == "ghp_..."`). The generic
+# key-name pattern below misses those, and unredacted they leaked into
+# business-rule snippets. Checked first so one line yields one finding.
+_PROVIDER_SECRETS = [
+    ("AWS access key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    ("GitHub token", re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})"
+        r"(?![0-9A-Za-z_-])")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}(?![0-9A-Za-z_-])")),
+    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])")),
+    ("Stripe live key", re.compile(r"\b[rs]k_live_[0-9A-Za-z]{16,}\b")),
+    ("AI provider API key", re.compile(
+        r"\bsk-(?:ant|proj)-[A-Za-z0-9_-]{20,}(?![0-9A-Za-z_-])")),
+    ("JWT", re.compile(
+        r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+        r"(?![0-9A-Za-z_-])")),
+    ("private key", re.compile(
+        r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")),
+]
+
 SECURITY_PATTERNS = [
+    *[("hardcoded-secret", "high", pat,
+       f"Hardcoded {label} in source (rotate it; value redacted in reports)")
+      for label, pat in _PROVIDER_SECRETS],
     ("hardcoded-secret", "high",
      re.compile(r"(?i)[\w-]*(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*(?:['\"]([^'\"]{4,})['\"]|([^\s'\";,#]{4,}))"),
      "Hardcoded credential/secret in source"),
@@ -121,6 +145,14 @@ _NON_SECRET_VALUES = {"true", "false", "null", "none", "nil", "yes", "no", "on",
 _SECRET_KEY = (r"[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|"
                r"access[_-]?token|auth[_-]?token|private[_-]?key)\b")
 _REDACT_PATTERNS = [
+    # provider credential shapes, wherever they appear in a snippet
+    # (the private-key header itself is not secret, but key material
+    # glued onto the same line after it is)
+    *[(pat, "[REDACTED]") for label, pat in _PROVIDER_SECRETS
+      if label != "private key"],
+    (re.compile(r"(-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----)"
+                r"(?:\s|\\[nr])*[A-Za-z0-9+/]{20,}={0,2}"),
+     r"\1 [REDACTED]"),
     # key = "value" / key: 'value' / key == "value" (comparison to a literal)
     (re.compile(rf"(?i)({_SECRET_KEY}\s*(?::=|==|[:=])\s*)(['\"])[^'\"]*\2"),
      r"\1\2[REDACTED]\2"),
@@ -408,19 +440,32 @@ def scan(root: str | Path) -> dict:
                                    "confidence": "high", "evidence": f"{rel}:{i}"})
 
             stripped = line.strip()
-            if not stripped.startswith(("#", "//", "*", "--")):
+            is_comment = stripped.startswith(("#", "//", "*", "--"))
+            if stripped:
                 seen_kinds = set()
-                for kind, severity, pat, desc in SECURITY_PATTERNS:
+                for idx, (kind, severity, pat, desc) in enumerate(SECURITY_PATTERNS):
+                    # Commented-out code is not a finding, but a provider
+                    # credential in a comment is still a live credential
+                    # (and a private-key header itself starts with "--").
+                    if is_comment and idx >= len(_PROVIDER_SECRETS):
+                        continue
                     if kind in seen_kinds:
                         continue
                     m = pat.search(line)
                     if not m:
                         continue
                     if kind == "hardcoded-secret":
-                        quoted, unquoted = m.group(2), m.group(3)
-                        value = quoted if quoted is not None else unquoted
-                        if PLACEHOLDER_RE.search(value):
-                            continue
+                        if m.re.groups < 3:
+                            # provider credential shape: the match itself
+                            # is the secret, whatever the variable is called
+                            if PLACEHOLDER_RE.search(m.group(0)):
+                                continue
+                            quoted = unquoted = None
+                        else:
+                            quoted, unquoted = m.group(2), m.group(3)
+                            value = quoted if quoted is not None else unquoted
+                            if PLACEHOLDER_RE.search(value):
+                                continue
                         if unquoted is not None:
                             # `password = user_input` in code is a variable,
                             # not a literal; unquoted literals only count

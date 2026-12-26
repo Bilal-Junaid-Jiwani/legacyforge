@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.2] - 2026-12-26
+- Security fix: provider credentials are now detected by shape, whatever
+  the variable is called — AWS access key IDs, GitHub tokens (classic and
+  fine-grained), Slack tokens, Google API keys, Stripe live keys,
+  `sk-ant-`/`sk-proj-` AI provider keys, JWTs, and private-key headers.
+  Previously `aws = "AKIA…"` or `x == "ghp_…"` matched no key-name pattern,
+  so the token was neither flagged nor redacted and could be republished
+  verbatim in a business-rule snippet, generated docs, or context pack.
+  Provider shapes are now masked as `[REDACTED]` in every snippet (key
+  material glued after a private-key header included; the header itself
+  stays as evidence), and documented placeholders such as the AWS example
+  key are not flagged.
+
 ## [0.1.1] - 2026-12-25
 - Security fix: credential values are now masked as `[REDACTED]` in every
   snippet — scan JSON, generated docs (`security.md`, `business-rules.md`)

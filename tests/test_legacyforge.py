@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.1")
+        self.assertEqual(__version__, "0.1.2")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -133,6 +133,58 @@ class ScanTests(unittest.TestCase):
                     list((td / "ctx").rglob("*.md")):
                 self.assertNotIn(secret, f.read_text(), f)
 
+    def test_provider_credentials_detected_and_redacted(self):
+        # Built dynamically so no literal credential shape lands in the repo.
+        tokens = [
+            "AKIA" + "1234567890ABCDEF",                 # AWS access key ID
+            "ghp_" + "A1b2" * 9,                         # GitHub token
+            "github_pat_" + "Ab1_" * 8,                  # GitHub fine-grained
+            "xoxb-" + "1234567890-abcdefghij",           # Slack
+            "AIza" + "Ab1_-" * 7,                        # Google API key
+            "sk_live_" + "Ab1" * 8,                      # Stripe live
+            "sk-ant-" + "Ab1_-" * 6,                     # AI provider
+            "eyJ" + "a" * 12 + "." + "b" * 12 + "." + "c" * 12,  # JWT
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            # innocuous variable names: key-name pattern alone misses these
+            lines = [f'v{i} = "{t}"' for i, t in enumerate(tokens)]
+            lines.append('if total > 0 and v == "' + tokens[1] + '": pass')
+            lines.append("-----BEGIN RSA " + "PRIVATE KEY-----")
+            lines.append("# old key, rotate later: " + tokens[0])
+            (td / "creds.py").write_text("\n".join(lines) + "\n")
+            s = scan(td)
+            blob = json.dumps(s)
+            for t in tokens:
+                self.assertNotIn(t, blob)
+            findings = [f for f in s["security_findings"]
+                        if f["kind"] == "hardcoded-secret"]
+            # one finding per token line + business-rule line + private key
+            # + commented-out token (still a live credential)
+            self.assertEqual(len(findings), len(tokens) + 3)
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                or "PRIVATE KEY" in f["snippet"]
+                                for f in findings))
+            # business-rule snippet must not republish the token either
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                text = f.read_text()
+                for t in tokens:
+                    self.assertNotIn(t, text, f)
+
+    def test_provider_placeholder_not_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            # AWS documentation example key is a placeholder, not a finding
+            Path(td, "a.py").write_text(
+                'aws = "AKIA' + "IOSFODNN7EXAMPLE" + '"\n')
+            s = scan(td)
+            self.assertEqual(
+                [f for f in s["security_findings"]
+                 if f["kind"] == "hardcoded-secret"], [])
+
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
             # variable assignment in code is not a hardcoded secret
@@ -155,6 +207,14 @@ class ScanTests(unittest.TestCase):
                          "password = get_password()")
         self.assertEqual(redact_secrets("$conn = connect($db_password)"),
                          "$conn = connect($db_password)")
+        # private-key header alone is evidence, not secret; glued key
+        # material on the same line is masked
+        header = "-----BEGIN RSA " + "PRIVATE KEY-----"
+        self.assertEqual(redact_secrets(header), header)
+        glued = redact_secrets(header + " " + "Ab1+/Cd2" * 8)
+        self.assertTrue(glued.startswith(header))
+        self.assertIn("[REDACTED]", glued)
+        self.assertNotIn("Ab1+/Cd2", glued)
 
     def test_business_rule_candidates(self):
         self.assertTrue(self.s["business_rule_candidates"])

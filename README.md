@@ -59,10 +59,13 @@ single line of the scanned system.
   (PHP < 8, Python 2, old jQuery, …), git archaeology (age, authors, churn hotspots).
 - **Security scan** — hardcoded secrets, SQL string concatenation, `eval`/`exec`,
   md5/sha1 passwords, unsanitized `$_GET` echo, `pickle.loads` — each with
-  `file:line`, snippet, severity, confidence. Credential values in
-  snippets are always masked as `[REDACTED]` — findings point at the
-  secret so you can rotate it, they never republish it (quoted literals
-  in code and unquoted `KEY=value` secrets in `.env`/config files alike).
+  `file:line`, snippet, severity, confidence. Provider credentials are
+  detected by shape whatever the variable is called (AWS access key IDs,
+  GitHub/Slack/Google/Stripe/AI-provider tokens, JWTs, private-key
+  headers). Credential values in snippets are always masked as
+  `[REDACTED]` — findings point at the secret so you can rotate it, they
+  never republish it (quoted literals in code and unquoted `KEY=value`
+  secrets in `.env`/config files alike).
 - **Cited docs** — overview, architecture (Mermaid module graph), API, database
   (Mermaid ERD), business-rule candidates, security, unknowns.
   `--lang ur` adds a Roman Urdu executive summary for owners.
