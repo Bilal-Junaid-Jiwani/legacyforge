@@ -64,8 +64,10 @@ single line of the scanned system.
   GitHub/Slack/Google/Stripe/AI-provider tokens, JWTs, private-key
   headers). Credential values in snippets are always masked as
   `[REDACTED]` — findings point at the secret so you can rotate it, they
-  never republish it (quoted literals in code and unquoted `KEY=value`
-  secrets in `.env`/config files alike).
+  never republish it (quoted literals in code, unquoted `KEY=value`
+  secrets in `.env`/config files, secrets under quoted keys in JSON/dicts/
+  PHP arrays, and XML element secrets like `<password>…</password>` in
+  `web.config` alike).
 - **Cited docs** — overview, architecture (Mermaid module graph), API, database
   (Mermaid ERD), business-rule candidates, security, unknowns.
   `--lang ur` adds a Roman Urdu executive summary for owners.

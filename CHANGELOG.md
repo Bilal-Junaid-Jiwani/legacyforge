@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.3] - 2026-12-27
+- Security fix: secrets under a *quoted* key are now detected and redacted —
+  JSON config (`"db_password": "…"`), Python/PHP dicts and arrays
+  (`{'api_key': '…'}`, `'password' => '…'`), and subscript assignment
+  (`cfg["api_key"] = "…"`). Previously the quote between key and colon
+  matched no pattern, so the value was neither flagged nor masked and could
+  leak verbatim into a business-rule snippet, generated docs, or context
+  pack. XML element secrets (`<password>…</password>` in `web.config` and
+  similar legacy config) are likewise flagged and masked, and `.config`
+  files now count as config for unquoted secrets, so connection strings
+  (`Password=…;`) are caught too. Placeholders, `password_hint`-style keys,
+  and variable dict values (`{'password': user_input}`) are not flagged.
+
 ## [0.1.2] - 2026-12-26
 - Security fix: provider credentials are now detected by shape, whatever
   the variable is called — AWS access key IDs, GitHub tokens (classic and

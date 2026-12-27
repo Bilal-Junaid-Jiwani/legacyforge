@@ -104,7 +104,20 @@ SECURITY_PATTERNS = [
        f"Hardcoded {label} in source (rotate it; value redacted in reports)")
       for label, pat in _PROVIDER_SECRETS],
     ("hardcoded-secret", "high",
-     re.compile(r"(?i)[\w-]*(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*(?:['\"]([^'\"]{4,})['\"]|([^\s'\";,#]{4,}))"),
+     re.compile(r"(?i)[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*(?:['\"](?P<quoted>[^'\"]{4,})['\"]|(?P<unquoted>[^\s'\";,#]{4,}))"),
+     "Hardcoded credential/secret in source"),
+    # Secrets under a *quoted* key — JSON config (`"db_password": "..."`),
+    # Python/PHP dicts and arrays (`{'api_key': '...'}`, `'password' => '...'`),
+    # subscript assignment (`cfg["api_key"] = "..."`). The bare-name pattern
+    # above misses these because a quote sits between the key and the colon,
+    # so the value was neither flagged nor redacted and leaked into snippets.
+    ("hardcoded-secret", "high",
+     re.compile(r"(?i)['\"][\w-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\b['\"]\s*(?:\]\s*)?(?:=>|[:=](?!>))\s*(?:['\"](?P<quoted>[^'\"]{4,})['\"]|(?P<unquoted>[^\s'\";,#}\]]{4,}))"),
+     "Hardcoded credential/secret in source"),
+    # XML element text — legacy `web.config` / Spring / Struts config
+    # (`<password>...</password>`).
+    ("hardcoded-secret", "high",
+     re.compile(r"(?i)<[\w:.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\b[^>]*>\s*(?P<quoted>[^<\s][^<]{3,}?)\s*</[\w:.-]+>"),
      "Hardcoded credential/secret in source"),
     ("sql-string-concatenation", "high",
      re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
@@ -139,7 +152,7 @@ PLACEHOLDER_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|xxxx|tes
 # Files where an *unquoted* `KEY=value` really is a literal secret (.env,
 # INI/YAML config). In code, `password = user_input` is a variable, not a
 # hardcoded secret, so unquoted values are only flagged in these files.
-CONFIG_SUFFIXES = {".env", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".properties"}
+CONFIG_SUFFIXES = {".env", ".ini", ".cfg", ".conf", ".config", ".yaml", ".yml", ".properties"}
 _NON_SECRET_VALUES = {"true", "false", "null", "none", "nil", "yes", "no", "on", "off"}
 
 _SECRET_KEY = (r"[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|"
@@ -154,11 +167,25 @@ _REDACT_PATTERNS = [
                 r"(?:\s|\\[nr])*[A-Za-z0-9+/]{20,}={0,2}"),
      r"\1 [REDACTED]"),
     # key = "value" / key: 'value' / key == "value" (comparison to a literal)
-    (re.compile(rf"(?i)({_SECRET_KEY}\s*(?::=|==|[:=])\s*)(['\"])[^'\"]*\2"),
+    (re.compile(rf"(?i)({_SECRET_KEY}\s*(?::=|==|[:=](?!>))\s*)(['\"])[^'\"]*\2"),
      r"\1\2[REDACTED]\2"),
     # key=value (unquoted, e.g. .env) — but not $var, func(), or attr.access
-    (re.compile(rf"(?i)({_SECRET_KEY}\s*[:=]\s*)(?![=$])(?![\w.]+\()(?![\w.]*(?:environ|getenv))[^\s;,#'\"]+"),
+    # ((?!>) keeps a PHP `=>` arrow from being eaten as `key = >value`)
+    (re.compile(rf"(?i)({_SECRET_KEY}\s*[:=](?!>)\s*)(?![=$])(?![\w.]+\()(?![\w.]*(?:environ|getenv))[^\s;,#'\"]+"),
      r"\1[REDACTED]"),
+    # quoted key: "db_password": "value" / {'api_key': 'value'} /
+    # 'password' => 'value' (PHP array) / cfg["api_key"] = "value"
+    (re.compile(rf"(?i)(['\"]{_SECRET_KEY}['\"]\s*(?:\]\s*)?(?:=>|[:=](?!>))\s*)(['\"])[^'\"]*\2"),
+     r"\1\2[REDACTED]\2"),
+    # quoted key with unquoted value ('password': value in YAML config);
+    # func()/$var stay readable, matching the bare-key rule above
+    (re.compile(rf"(?i)(['\"]{_SECRET_KEY}['\"]\s*(?:\]\s*)?(?:=>|[:=](?!>))\s*)(?![=$])(?![\w.]+\()(?![\w.]*(?:environ|getenv))[^\s;,#'\"]+"),
+     r"\1[REDACTED]"),
+    # XML element text: <password>value</password> (tag stays as evidence)
+    (re.compile(rf"(?i)(<[\w:.-]*(?:password|passwd|pwd|secret|api[_-]?key|"
+                rf"access[_-]?token|auth[_-]?token|private[_-]?key)\b[^>]*>)"
+                rf"[^<]+(</[\w:.-]+>)"),
+     r"\1[REDACTED]\2"),
     # Authorization: Bearer <token>
     (re.compile(r"(?i)\b(bearer\s+)[\w.\-]{8,}"), r"\1[REDACTED]"),
     # scheme://user:password@host
@@ -455,14 +482,17 @@ def scan(root: str | Path) -> dict:
                     if not m:
                         continue
                     if kind == "hardcoded-secret":
-                        if m.re.groups < 3:
+                        if "quoted" not in m.re.groupindex:
                             # provider credential shape: the match itself
                             # is the secret, whatever the variable is called
                             if PLACEHOLDER_RE.search(m.group(0)):
                                 continue
                             quoted = unquoted = None
                         else:
-                            quoted, unquoted = m.group(2), m.group(3)
+                            quoted = m.group("quoted")
+                            unquoted = (m.group("unquoted")
+                                        if "unquoted" in m.re.groupindex
+                                        else None)
                             value = quoted if quoted is not None else unquoted
                             if PLACEHOLDER_RE.search(value):
                                 continue

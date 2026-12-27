@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.2")
+        self.assertEqual(__version__, "0.1.3")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -185,6 +185,44 @@ class ScanTests(unittest.TestCase):
                 [f for f in s["security_findings"]
                  if f["kind"] == "hardcoded-secret"], [])
 
+    def test_quoted_key_and_xml_secrets_detected_and_redacted(self):
+        secret = "fake-quoted-secret-98765"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "config.json").write_text(
+                '{\n  "db_password": "' + secret + '",\n'
+                '  "password_hint": "Enter your password",\n'
+                '  "api_key": "your-api-key-here"\n}\n')
+            (td / "settings.py").write_text(
+                "CFG = {'api_key': '" + secret + "'}\n"
+                'cfg["db_password"] = "' + secret + '"\n'
+                "if status == 'paid': cfg = {'password': '" + secret + "'}\n"
+                "CFG2 = {'password': user_input}\n")
+            (td / "web.config").write_text(
+                "<configuration><password>" + secret + "</password>\n"
+                '<add key="db" connectionString="Server=db;Password='
+                + secret + ';" /></configuration>\n')
+            (td / "arr.php").write_text(
+                "<?php $c = ['password' => '" + secret + "'];\n")
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                         if f["kind"] == "hardcoded-secret"]
+            # JSON quoted key, dict, subscript, business-rule line, XML
+            # element, .config connection string, PHP array — but not the
+            # password_hint, the placeholder, or the variable dict value
+            self.assertEqual({f["evidence"] for f in findings},
+                             {"config.json:2", "settings.py:1", "settings.py:2",
+                              "settings.py:3", "web.config:1", "web.config:2",
+                              "arr.php:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
             # variable assignment in code is not a hardcoded secret
@@ -202,6 +240,21 @@ class ScanTests(unittest.TestCase):
                          "DB_PASSWORD=[REDACTED]")
         self.assertEqual(redact_secrets('if password == "abc12345":'),
                          'if password == "[REDACTED]":')
+        # quoted keys (JSON / dict / PHP array / subscript) and XML elements
+        self.assertEqual(redact_secrets('"db_password": "abc12345"'),
+                         '"db_password": "[REDACTED]"')
+        self.assertEqual(redact_secrets("{'api_key': 'abc12345'}"),
+                         "{'api_key': '[REDACTED]'}")
+        self.assertEqual(redact_secrets("'password' => 'abc12345'"),
+                         "'password' => '[REDACTED]'")
+        self.assertEqual(redact_secrets('cfg["api_key"] = "abc12345"'),
+                         'cfg["api_key"] = "[REDACTED]"')
+        self.assertEqual(redact_secrets("<password>abc12345</password>"),
+                         "<password>[REDACTED]</password>")
+        self.assertEqual(redact_secrets("{'password': get_password()}"),
+                         "{'password': get_password()}")
+        self.assertEqual(redact_secrets('"status": "paid"'),
+                         '"status": "paid"')
         # non-literals stay readable
         self.assertEqual(redact_secrets("password = get_password()"),
                          "password = get_password()")
