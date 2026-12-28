@@ -66,7 +66,9 @@ single line of the scanned system.
   `[REDACTED]` — findings point at the secret so you can rotate it, they
   never republish it (quoted literals in code, unquoted `KEY=value`
   secrets in `.env`/config files, secrets under quoted keys in JSON/dicts/
-  PHP arrays, and XML element secrets like `<password>…</password>` in
+  PHP arrays, XML element secrets like `<password>…</password>`, and XML
+  attribute secrets like `<add key="DbPassword" value="…"/>` (.NET
+  appSettings) or `<property name="password" value="…"/>` (Spring) in
   `web.config` alike).
 - **Cited docs** — overview, architecture (Mermaid module graph), API, database
   (Mermaid ERD), business-rule candidates, security, unknowns.

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.4] - 2026-12-28
+- Security fix: XML *attribute* secrets are now detected and redacted —
+  the classic legacy config shape where the secret name and value live in
+  different attributes of one tag: .NET appSettings
+  (`<add key="DbPassword" value="…"/>`), Spring
+  (`<property name="password" value="…"/>`), either attribute order,
+  single or double quotes, and the nested form
+  (`<property name="apiKey"><value>…</value></property>`,
+  `<setting name="Password"><value>…</value></setting>`). Previously
+  `value=` carried no secret name, so no pattern matched and the value
+  was neither flagged nor masked. Non-secret keys, `password_hint`-style
+  keys, placeholders, masked values (`********`), and env/property
+  references (`${DB_PASSWORD}`, `#{db.password}`) are not flagged, and
+  env references stay readable in snippets.
+
 ## [0.1.3] - 2026-12-27
 - Security fix: secrets under a *quoted* key are now detected and redacted —
   JSON config (`"db_password": "…"`), Python/PHP dicts and arrays

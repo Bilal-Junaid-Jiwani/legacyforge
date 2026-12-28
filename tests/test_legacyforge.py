@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.3")
+        self.assertEqual(__version__, "0.1.4")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -223,6 +223,51 @@ class ScanTests(unittest.TestCase):
                     list((td / "ctx").rglob("*.md")):
                 self.assertNotIn(secret, f.read_text(), f)
 
+    def test_xml_attribute_secrets_detected_and_redacted(self):
+        secret = "fake-attr-secret-98765"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "web.config").write_text(
+                '<add key="DbPassword" value="' + secret + '" />\n'
+                '<add value="' + secret + '" key="api_key" />\n'
+                "<add key='apiKey' value='" + secret + "' />\n"
+                '<setting name="Password" serializeAs="String"><value>'
+                + secret + "</value></setting>\n"
+                '<add key="Theme" value="dark-blue" />\n'
+                '<add key="password_hint" value="Enter your password" />\n'
+                '<add key="DbPassword" value="${DB_PASSWORD}" />\n'
+                '<add key="DbPassword" value="********" />\n'
+                '<add key="api_key" value="your-api-key-here" />\n'
+                '<add key="DbPassword" value="' + secret
+                + '" /> <!-- status "paid" -->\n')
+            (td / "applicationContext.xml").write_text(
+                '<property name="password" value="' + secret + '"/>\n'
+                '<property name="apiKey"><value>' + secret
+                + "</value></property>\n"
+                '<property name="password" value="#{db.password}"/>\n')
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                         if f["kind"] == "hardcoded-secret"]
+            # appSettings (both orders, both quote styles), nested
+            # <value>, Spring property (attribute + nested), and the
+            # business-rule line — but not the non-secret key, the hint,
+            # env/property references, the mask, or the placeholder
+            self.assertEqual(
+                {f["evidence"] for f in findings},
+                {"web.config:1", "web.config:2", "web.config:3",
+                 "web.config:4", "web.config:10",
+                 "applicationContext.xml:1", "applicationContext.xml:2"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            # business-rule snippet must not republish the value either
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
             # variable assignment in code is not a hardcoded secret
@@ -251,6 +296,27 @@ class ScanTests(unittest.TestCase):
                          'cfg["api_key"] = "[REDACTED]"')
         self.assertEqual(redact_secrets("<password>abc12345</password>"),
                          "<password>[REDACTED]</password>")
+        # XML attribute pairs (appSettings / Spring, either order, nested)
+        self.assertEqual(
+            redact_secrets('<add key="DbPassword" value="abc12345" />'),
+            '<add key="DbPassword" value="[REDACTED]" />')
+        self.assertEqual(
+            redact_secrets('<add value="abc12345" key="api_key" />'),
+            '<add value="[REDACTED]" key="api_key" />')
+        self.assertEqual(
+            redact_secrets('<property name="password" value="abc12345"/>'),
+            '<property name="password" value="[REDACTED]"/>')
+        self.assertEqual(
+            redact_secrets('<property name="apiKey"><value>abc12345'
+                           "</value></property>"),
+            '<property name="apiKey"><value>[REDACTED]'
+            "</value></property>")
+        # non-secret keys and env references stay readable
+        self.assertEqual(redact_secrets('<add key="Theme" value="dark" />'),
+                         '<add key="Theme" value="dark" />')
+        self.assertEqual(
+            redact_secrets('<add key="DbPassword" value="${DB_PASSWORD}" />'),
+            '<add key="DbPassword" value="${DB_PASSWORD}" />')
         self.assertEqual(redact_secrets("{'password': get_password()}"),
                          "{'password': get_password()}")
         self.assertEqual(redact_secrets('"status": "paid"'),

@@ -99,6 +99,43 @@ _PROVIDER_SECRETS = [
         r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")),
 ]
 
+# XML attribute secrets — the classic legacy config shape where the secret
+# name and the secret value live in *different* attributes of one tag:
+# .NET appSettings (`<add key="DbPassword" value="..." />`), Spring
+# (`<property name="password" value="..."/>`), in either attribute order,
+# plus the nested form (`<property name="apiKey"><value>...</value>`).
+# The bare/quoted-key patterns miss these because `value=` itself carries
+# no secret name, so the value was neither flagged nor masked.
+_SECRET_NAME = (r"[\w.-]*(?:password|passwd|pwd|secret|api[_-]?key|"
+                r"access[_-]?token|auth[_-]?token|private[_-]?key)\b")
+_XML_ATTR_SECRET_PATTERNS = []
+_XML_ATTR_REDACT_PATTERNS = []
+for _q in ('"', "'"):
+    _XML_ATTR_SECRET_PATTERNS += [
+        re.compile(rf"(?i)<[^>]*\b(?:key|name)\s*=\s*{_q}{_SECRET_NAME}{_q}"
+                   rf"[^>]*\bvalue\s*=\s*{_q}(?P<quoted>[^{_q}]{{4,}}){_q}"),
+        re.compile(rf"(?i)<[^>]*\bvalue\s*=\s*{_q}(?P<quoted>[^{_q}]{{4,}}){_q}"
+                   rf"[^>]*\b(?:key|name)\s*=\s*{_q}{_SECRET_NAME}{_q}"),
+    ]
+    # env/property references (${DB_PASSWORD}, #{...}, $(...)) are not
+    # literal secrets — keep them readable, matching detection placeholders
+    _XML_ATTR_REDACT_PATTERNS += [
+        (re.compile(rf"(?i)(<[^>]*\b(?:key|name)\s*=\s*{_q}{_SECRET_NAME}{_q}"
+                    rf"[^>]*\bvalue\s*=\s*{_q})(?!\$\{{|\#\{{|\$\()[^{_q}]*({_q})"),
+         r"\1[REDACTED]\2"),
+        (re.compile(rf"(?i)(<[^>]*\bvalue\s*=\s*{_q})(?!\$\{{|\#\{{|\$\()[^{_q}]*"
+                    rf"({_q}[^>]*\b(?:key|name)\s*=\s*{_q}{_SECRET_NAME}{_q})"),
+         r"\1[REDACTED]\2"),
+    ]
+_XML_ATTR_SECRET_PATTERNS.append(re.compile(
+    rf"(?i)<(?:property|setting)\b[^>]*\bname\s*=\s*(['\"]){_SECRET_NAME}\1"
+    rf"[^>]*>\s*<value>\s*(?P<quoted>[^<\s][^<]{{3,}}?)\s*</value>"))
+_XML_ATTR_REDACT_PATTERNS.append((
+    re.compile(rf"(?i)(<(?:property|setting)\b[^>]*\bname\s*=\s*(['\"])"
+               rf"{_SECRET_NAME}\2[^>]*>\s*<value>)(?!\$\{{|\#\{{|\$\()[^<]*"
+               rf"(</value>)"),
+    r"\1[REDACTED]\3"))
+
 SECURITY_PATTERNS = [
     *[("hardcoded-secret", "high", pat,
        f"Hardcoded {label} in source (rotate it; value redacted in reports)")
@@ -119,6 +156,9 @@ SECURITY_PATTERNS = [
     ("hardcoded-secret", "high",
      re.compile(r"(?i)<[\w:.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\b[^>]*>\s*(?P<quoted>[^<\s][^<]{3,}?)\s*</[\w:.-]+>"),
      "Hardcoded credential/secret in source"),
+    *[("hardcoded-secret", "high", pat,
+       "Hardcoded credential/secret in source")
+      for pat in _XML_ATTR_SECRET_PATTERNS],
     ("sql-string-concatenation", "high",
      re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
      "SQL built by string concatenation/interpolation (injection risk)"),
@@ -147,7 +187,7 @@ SECURITY_PATTERNS = [
      re.compile(r"(?i)\b(os\.system|shell_exec|passthru)\s*\([^\n]*(\+|\.|\$\w)"),
      "Shell command built from dynamic string"),
 ]
-PLACEHOLDER_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|xxxx|test|dummy|sample|\$\{|os\.environ|getenv")
+PLACEHOLDER_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|xxxx|test|dummy|sample|\$\{|\#\{|\$\(|os\.environ|getenv|\*{3,}")
 
 # Files where an *unquoted* `KEY=value` really is a literal secret (.env,
 # INI/YAML config). In code, `password = user_input` is a variable, not a
@@ -186,6 +226,10 @@ _REDACT_PATTERNS = [
                 rf"access[_-]?token|auth[_-]?token|private[_-]?key)\b[^>]*>)"
                 rf"[^<]+(</[\w:.-]+>)"),
      r"\1[REDACTED]\2"),
+    # XML attribute secrets: <add key="DbPassword" value="..."/> /
+    # <property name="password" value="..."/> (either attribute order,
+    # plus nested <value>...</value>); tag and key name stay as evidence
+    *_XML_ATTR_REDACT_PATTERNS,
     # Authorization: Bearer <token>
     (re.compile(r"(?i)\b(bearer\s+)[\w.\-]{8,}"), r"\1[REDACTED]"),
     # scheme://user:password@host
