@@ -136,10 +136,28 @@ _XML_ATTR_REDACT_PATTERNS.append((
                rf"(</value>)"),
     r"\1[REDACTED]\3"))
 
+# Credentials embedded in a connection URL or an Authorization header —
+# the classic legacy config shapes where no variable is named like a secret
+# (`DATABASE_URL = "postgres://app:...@db/prod"`, `redis://:...@cache`
+# with its empty user, `"Authorization": "Basic ..."`). The key-name
+# patterns below miss these, and the empty-user redis form and Basic
+# blobs were not even masked, so they leaked verbatim into snippets.
+_EMBEDDED_CREDENTIALS = [
+    ("URL-embedded credential", re.compile(
+        r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s/@:'\"]*:"
+        r"(?P<quoted>[^\s/@'\"]{4,})@")),
+    ("Authorization header credential", re.compile(
+        r"(?i)\bauthorization\b['\"]?\s*\]?\s*[:=]\s*['\"]?\s*"
+        r"(?:bearer|basic)\s+(?P<quoted>[A-Za-z0-9._~+/=-]{8,})")),
+]
+
 SECURITY_PATTERNS = [
     *[("hardcoded-secret", "high", pat,
        f"Hardcoded {label} in source (rotate it; value redacted in reports)")
       for label, pat in _PROVIDER_SECRETS],
+    *[("hardcoded-secret", "high", pat,
+       f"Hardcoded {label} in source (rotate it; value redacted in reports)")
+      for label, pat in _EMBEDDED_CREDENTIALS],
     ("hardcoded-secret", "high",
      re.compile(r"(?i)[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b\s*[:=]\s*(?:['\"](?P<quoted>[^'\"]{4,})['\"]|(?P<unquoted>[^\s'\";,#]{4,}))"),
      "Hardcoded credential/secret in source"),
@@ -230,10 +248,15 @@ _REDACT_PATTERNS = [
     # <property name="password" value="..."/> (either attribute order,
     # plus nested <value>...</value>); tag and key name stay as evidence
     *_XML_ATTR_REDACT_PATTERNS,
-    # Authorization: Bearer <token>
+    # Authorization: Bearer/Basic <token> (Basic blobs were not masked)
+    (re.compile(r"(?i)(\bauthorization\b['\"]?\s*\]?\s*[:=]\s*['\"]?\s*"
+                r"(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}"),
+     r"\1[REDACTED]"),
     (re.compile(r"(?i)\b(bearer\s+)[\w.\-]{8,}"), r"\1[REDACTED]"),
-    # scheme://user:password@host
-    (re.compile(r"(://[^/\s:'\"]+:)[^@\s/'\"]+(@)"), r"\1[REDACTED]\2"),
+    # scheme://user:password@host — user may be empty (redis://:pass@host);
+    # env/property references stay readable, matching detection placeholders
+    (re.compile(r"(://[^\s/@:'\"]*:)(?!\$\{|\#\{|\$\()[^@\s/'\"]+(@)"),
+     r"\1[REDACTED]\2"),
 ]
 
 
@@ -518,7 +541,8 @@ def scan(root: str | Path) -> dict:
                     # Commented-out code is not a finding, but a provider
                     # credential in a comment is still a live credential
                     # (and a private-key header itself starts with "--").
-                    if is_comment and idx >= len(_PROVIDER_SECRETS):
+                    if is_comment and idx >= (len(_PROVIDER_SECRETS)
+                                              + len(_EMBEDDED_CREDENTIALS)):
                         continue
                     if kind in seen_kinds:
                         continue

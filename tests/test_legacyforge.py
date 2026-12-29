@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.4")
+        self.assertEqual(__version__, "0.1.5")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -122,9 +122,11 @@ class ScanTests(unittest.TestCase):
             self.assertNotIn("hunter2pass", blob)
             findings = [f for f in s["security_findings"]
                         if f["kind"] == "hardcoded-secret"]
-            # quoted in code + unquoted in .env both flagged, evidence kept
+            # quoted in code, unquoted in .env, Authorization header and
+            # URL-embedded credential all flagged, evidence kept
             self.assertEqual({f["evidence"] for f in findings},
-                             {"app.py:1", "app.py:2", ".env:1"})
+                             {"app.py:1", "app.py:2", "app.py:3", "app.py:4",
+                              ".env:1"})
             self.assertTrue(all("[REDACTED]" in f["snippet"] for f in findings))
             # generated docs/context must not republish the value either
             generate_docs(s, td / "docs")
@@ -268,6 +270,55 @@ class ScanTests(unittest.TestCase):
                     list((td / "ctx").rglob("*.md")):
                 self.assertNotIn(secret, f.read_text(), f)
 
+    def test_embedded_url_and_auth_header_secrets(self):
+        secret = "fake-embedded-secret-98765"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "config.py").write_text(
+                'DATABASE_URL = "postgres://app:' + secret
+                + '@db.internal:5432/prod"\n'
+                'REDIS_URL = "redis://:' + secret + '@cache.internal/0"\n'
+                'AMQP_URL = "amqp://guest:' + secret + '@mq.internal/vh"\n'
+                'H1 = {"Authorization": "Bearer ' + secret + '"}\n'
+                'H2 = {"Authorization": "Basic ' + secret + '=="}\n'
+                "# old db: mysql://shop:" + secret + "@old-db/shop\n"
+                "if status == 'paid': u = 'redis://:" + secret
+                + "@cache/0'\n")
+            (td / "deploy.sh").write_text(
+                'curl -H "Authorization: Bearer ' + secret
+                + '" https://api.internal/x\n')
+            (td / "clean.py").write_text(
+                'U1 = "postgres://app:${DB_PASSWORD}@db/prod"\n'
+                'U2 = "redis://:********@cache/0"\n'
+                'U3 = "https://example.com:8080/path@x"\n'
+                'U4 = "https://user@example.com/"\n'
+                'U5 = "postgres://app:your-password@db/prod"\n'
+                'H1 = {"Authorization": "Bearer ${TOKEN}"}\n'
+                'H2 = {"Authorization": "Bearer <token>"}\n'
+                'H3 = {"Authorization": "Bearer " + token}\n')
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                         if f["kind"] == "hardcoded-secret"]
+            # URL-embedded (incl. empty-user redis and commented-out),
+            # Authorization Bearer/Basic, curl header, business-rule
+            # line — but not env references, masks, placeholders, plain
+            # host:port URLs, or variable-built headers
+            self.assertEqual(
+                {f["evidence"] for f in findings},
+                {"config.py:%d" % i for i in range(1, 8)} | {"deploy.sh:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            # host stays as evidence; only the credential is masked
+            self.assertTrue(any("redis://:[REDACTED]@cache.internal"
+                                in f["snippet"] for f in findings))
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
             # variable assignment in code is not a hardcoded secret
@@ -311,6 +362,21 @@ class ScanTests(unittest.TestCase):
                            "</value></property>"),
             '<property name="apiKey"><value>[REDACTED]'
             "</value></property>")
+        # URL-embedded credentials (incl. empty-user redis) and
+        # Authorization Basic/Bearer; env references stay readable
+        self.assertEqual(
+            redact_secrets("postgres://app:abc12345@db.internal/prod"),
+            "postgres://app:[REDACTED]@db.internal/prod")
+        self.assertEqual(redact_secrets("redis://:abc12345@cache/0"),
+                         "redis://:[REDACTED]@cache/0")
+        self.assertEqual(
+            redact_secrets("postgres://app:${DB_PASSWORD}@db/prod"),
+            "postgres://app:${DB_PASSWORD}@db/prod")
+        self.assertEqual(
+            redact_secrets('"Authorization": "Basic YWRtaW46cGFzcw=="'),
+            '"Authorization": "Basic [REDACTED]"')
+        self.assertEqual(redact_secrets("https://example.com:8080/path@x"),
+                         "https://example.com:8080/path@x")
         # non-secret keys and env references stay readable
         self.assertEqual(redact_secrets('<add key="Theme" value="dark" />'),
                          '<add key="Theme" value="dark" />')

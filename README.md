@@ -69,7 +69,9 @@ single line of the scanned system.
   PHP arrays, XML element secrets like `<password>…</password>`, and XML
   attribute secrets like `<add key="DbPassword" value="…"/>` (.NET
   appSettings) or `<property name="password" value="…"/>` (Spring) in
-  `web.config` alike).
+  `web.config`, credentials embedded in connection URLs
+  (`postgres://app:…@db/prod`, empty-user `redis://:…@cache`), and
+  literal `Authorization: Bearer/Basic …` headers alike).
 - **Cited docs** — overview, architecture (Mermaid module graph), API, database
   (Mermaid ERD), business-rule candidates, security, unknowns.
   `--lang ur` adds a Roman Urdu executive summary for owners.

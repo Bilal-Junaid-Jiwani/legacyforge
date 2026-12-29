@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.5] - 2026-12-29
+- Security fix: credentials embedded in connection URLs and literal
+  `Authorization` headers are now detected and redacted — the classic
+  legacy config shapes where no variable is named like a secret:
+  `DATABASE_URL = "postgres://app:…@db/prod"`, `amqp://guest:…@mq/vh`,
+  the empty-user `redis://:…@cache` form, commented-out connection
+  strings, and `"Authorization": "Bearer …"` / `"Basic …"` headers
+  (including `curl -H "Authorization: …"`). Previously none of these
+  were flagged, and the empty-user redis password and Basic blobs were
+  not even masked, so they could leak verbatim into a business-rule
+  snippet, generated docs, or context pack; the host stays as evidence,
+  only the credential is masked. Env/property references
+  (`postgres://app:${DB_PASSWORD}@db`), masks (`redis://:********@cache`),
+  placeholders, plain `host:port` URLs, and variable-built headers
+  (`"Bearer " + token`) are not flagged, and env references stay
+  readable in snippets.
+
 ## [0.1.4] - 2026-12-28
 - Security fix: XML *attribute* secrets are now detected and redacted —
   the classic legacy config shape where the secret name and value live in
