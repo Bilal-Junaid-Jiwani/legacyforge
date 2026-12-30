@@ -151,6 +151,23 @@ _EMBEDDED_CREDENTIALS = [
         r"(?:bearer|basic)\s+(?P<quoted>[A-Za-z0-9._~+/=-]{8,})")),
 ]
 
+# Two-argument name/value definitions — the secret name and value are
+# separate string arguments with a comma between them, so no `=`/`:`/`=>`
+# operator exists for the key-name patterns to anchor on: PHP
+# `define('DB_PASSWORD', '...')` (the wp-config.php shape, including
+# `AUTH_KEY` / `SECURE_AUTH_SALT`), Python
+# `os.environ.setdefault('API_KEY', '...')`, Java
+# `System.setProperty("db.password", "...")`. Previously none of these
+# were flagged and the value was not masked either, so it could leak
+# verbatim into a snippet, generated docs, or context pack.
+_TWO_ARG_SECRET_NAME = (
+    r"[\w.-]*(?:password|passwd|pwd|secret[_-]?key|secret|api[_-]?key|"
+    r"auth[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|salt)\b")
+_TWO_ARG_SECRET = re.compile(
+    rf"(?i)\b(?:define|setdefault|setProperty)\s*\(\s*"
+    rf"(['\"]){_TWO_ARG_SECRET_NAME}\1\s*,\s*"
+    rf"(['\"])(?P<quoted>[^'\"]{{4,}})\2")
+
 SECURITY_PATTERNS = [
     *[("hardcoded-secret", "high", pat,
        f"Hardcoded {label} in source (rotate it; value redacted in reports)")
@@ -177,6 +194,10 @@ SECURITY_PATTERNS = [
     *[("hardcoded-secret", "high", pat,
        "Hardcoded credential/secret in source")
       for pat in _XML_ATTR_SECRET_PATTERNS],
+    # Two-argument definitions: define('DB_PASSWORD', '...') /
+    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...")
+    ("hardcoded-secret", "high", _TWO_ARG_SECRET,
+     "Hardcoded credential/secret in source"),
     ("sql-string-concatenation", "high",
      re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
      "SQL built by string concatenation/interpolation (injection risk)"),
@@ -257,6 +278,13 @@ _REDACT_PATTERNS = [
     # env/property references stay readable, matching detection placeholders
     (re.compile(r"(://[^\s/@:'\"]*:)(?!\$\{|\#\{|\$\()[^@\s/'\"]+(@)"),
      r"\1[REDACTED]\2"),
+    # two-argument definitions: define('DB_PASSWORD', '...') /
+    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...")
+    # (name stays as evidence; env/property references stay readable)
+    (re.compile(rf"(?i)(\b(?:define|setdefault|setProperty)\s*\(\s*"
+                rf"(['\"]){_TWO_ARG_SECRET_NAME}\2\s*,\s*(['\"]))"
+                rf"(?!\$\{{|\#\{{|\$\()[^'\"]*(\3)"),
+     r"\1[REDACTED]\4"),
 ]
 
 

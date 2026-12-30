@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.5")
+        self.assertEqual(__version__, "0.1.6")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -318,6 +318,53 @@ class ScanTests(unittest.TestCase):
             for f in list((td / "docs").glob("*.md")) + \
                     list((td / "ctx").rglob("*.md")):
                 self.assertNotIn(secret, f.read_text(), f)
+
+    def test_two_argument_definition_secrets_detected_and_redacted(self):
+        secret = "s3cr3t-value-12345"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "wp-config.php").write_text(
+                "<?php\n"
+                "define('DB_PASSWORD', '" + secret + "');\n"
+                'define("AUTH_KEY", "' + secret + '");\n'
+                "define( 'SECURE_AUTH_SALT', '" + secret + "' );\n"
+                "define('DB_HOST', 'localhost');\n"
+                "define('PASSWORD_HINT', 'Enter your password');\n"
+                "define('DB_PASSWORD', getenv('DB_PASSWORD'));\n"
+                "define('API_KEY', 'your-api-key-here');\n"
+                "if ($status == 'paid') define('DB_PASSWORD', '"
+                + secret + "');\n")
+            (td / "settings.py").write_text(
+                "import os\n"
+                "os.environ.setdefault('API_KEY', '" + secret + "')\n")
+            (td / "App.java").write_text(
+                'System.setProperty("db.password", "' + secret + '");\n')
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                        if f["kind"] == "hardcoded-secret"]
+            # PHP define (password, auth key, salt, business-rule line),
+            # Python setdefault, Java setProperty — but not the non-secret
+            # constant, the hint, the getenv value, or the placeholder
+            self.assertEqual(
+                {f["evidence"] for f in findings},
+                {"wp-config.php:2", "wp-config.php:3", "wp-config.php:4",
+                 "wp-config.php:9", "settings.py:2", "App.java:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            # business-rule snippet must not republish the value either
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+        self.assertEqual(
+            redact_secrets("define('DB_PASSWORD', 'abc12345');"),
+            "define('DB_PASSWORD', '[REDACTED]');")
+        self.assertEqual(
+            redact_secrets("define('DB_HOST', 'localhost');"),
+            "define('DB_HOST', 'localhost');")
 
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:

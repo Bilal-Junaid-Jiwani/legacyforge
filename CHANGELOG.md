@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.6] - 2026-12-30
+- Security fix: secrets in two-argument name/value definitions are now
+  detected and redacted — PHP `define('DB_PASSWORD', '…')` (the
+  wp-config.php shape, including `AUTH_KEY` and `SECURE_AUTH_SALT`),
+  Python `os.environ.setdefault('API_KEY', '…')`, and Java
+  `System.setProperty("db.password", "…")`. The name and value are
+  separate string arguments with a comma between them, so no `=`/`:`/`=>`
+  operator existed for the key-name patterns to anchor on: previously
+  none of these were flagged and the value was not masked, so it could
+  leak verbatim into a business-rule snippet, generated docs, or context
+  pack. Non-secret constants (`define('DB_HOST', 'localhost')`),
+  `password_hint`-style names, variable/`getenv(...)` values, and
+  placeholders are not flagged.
+
 ## [0.1.5] - 2026-12-29
 - Security fix: credentials embedded in connection URLs and literal
   `Authorization` headers are now detected and redacted — the classic
