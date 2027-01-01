@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.7] - 2027-01-01
+- Security fix: secrets passed to setter/builder methods are now detected
+  and redacted — Java/Spring `dataSource.setPassword("…")`, fluent
+  `builder.withApiKey("…")` / `WithPassword("…")`, Python
+  `client.set_api_key("…")`, and PHP `$client->setClientSecret('…')`
+  (also `setDbPassword`, `setAccessToken`, `withRefreshToken`,
+  `setSecretKey`). The secret name is the tail of the method name and the
+  value is its sole literal argument, so no `=`/`:`/`=>` operator existed
+  for the key-name patterns to anchor on: previously none of these were
+  flagged and the value was not masked, so it could leak verbatim into a
+  business-rule snippet, generated docs, or context pack.
+  `setUsername(...)`, `setPasswordHint(...)`, `setPasswordEncoder(...)`,
+  variable/`getenv(...)` values, env references (`"${DB_PASSWORD}"`), and
+  placeholders are not flagged, and env references stay readable in
+  snippets.
+
 ## [0.1.6] - 2026-12-30
 - Security fix: secrets in two-argument name/value definitions are now
   detected and redacted — PHP `define('DB_PASSWORD', '…')` (the

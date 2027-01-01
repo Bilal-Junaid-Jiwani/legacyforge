@@ -168,6 +168,24 @@ _TWO_ARG_SECRET = re.compile(
     rf"(['\"]){_TWO_ARG_SECRET_NAME}\1\s*,\s*"
     rf"(['\"])(?P<quoted>[^'\"]{{4,}})\2")
 
+# Setter / builder method calls — the secret name is the tail of the
+# method name and the value is its sole literal argument, so no
+# `=`/`:`/`=>` operator exists for the key-name patterns to anchor on:
+# Java/Spring `dataSource.setPassword("...")`, fluent
+# `builder.withApiKey("...")` / `WithPassword("...")`, Python
+# `client.set_api_key("...")`, PHP `$client->setClientSecret('...')`.
+# Previously none of these were flagged and the value was not masked
+# either, so it could leak verbatim into a snippet, generated docs, or
+# context pack. The trailing ``\b`` keeps `setPasswordHint(...)`,
+# `setPasswordEncoder(...)` and `setApiKeyId(...)` out.
+_SETTER_SECRET_NAME = (
+    r"(?:secret[_-]?key|password|passwd|pwd|secret|api[_-]?key|"
+    r"auth[_-]?key|(?:access|auth|refresh|bearer)[_-]?token|"
+    r"private[_-]?key)\b")
+_SETTER_SECRET = re.compile(
+    rf"(?i)\b(?:set|with)[_-]?[\w]*?{_SETTER_SECRET_NAME}\s*\(\s*"
+    rf"(['\"])(?P<quoted>[^'\"]{{4,}})\1")
+
 SECURITY_PATTERNS = [
     *[("hardcoded-secret", "high", pat,
        f"Hardcoded {label} in source (rotate it; value redacted in reports)")
@@ -197,6 +215,10 @@ SECURITY_PATTERNS = [
     # Two-argument definitions: define('DB_PASSWORD', '...') /
     # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...")
     ("hardcoded-secret", "high", _TWO_ARG_SECRET,
+     "Hardcoded credential/secret in source"),
+    # Setter/builder calls: setPassword("...") / withApiKey("...") /
+    # set_api_key('...') / WithPassword("...")
+    ("hardcoded-secret", "high", _SETTER_SECRET,
      "Hardcoded credential/secret in source"),
     ("sql-string-concatenation", "high",
      re.compile(r"(?i)(\bSELECT\b|\bINSERT\s+INTO\b|\bUPDATE\b|\bDELETE\s+FROM\b)[^\n]*(\+\s*\w|\.\s*\$|\$\w+|%\s*\(|\.format\(|f['\"])"),
@@ -285,6 +307,12 @@ _REDACT_PATTERNS = [
                 rf"(['\"]){_TWO_ARG_SECRET_NAME}\2\s*,\s*(['\"]))"
                 rf"(?!\$\{{|\#\{{|\$\()[^'\"]*(\3)"),
      r"\1[REDACTED]\4"),
+    # setter/builder calls: setPassword("...") / withApiKey("...") /
+    # set_api_key('...') (method name stays as evidence; env/property
+    # references stay readable)
+    (re.compile(rf"(?i)(\b(?:set|with)[_-]?[\w]*?{_SETTER_SECRET_NAME}"
+                rf"\s*\(\s*(['\"]))(?!\$\{{|\#\{{|\$\()[^'\"]*(\2)"),
+     r"\1[REDACTED]\3"),
 ]
 
 

@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.6")
+        self.assertEqual(__version__, "0.1.7")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -365,6 +365,61 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(
             redact_secrets("define('DB_HOST', 'localhost');"),
             "define('DB_HOST', 'localhost');")
+
+    def test_setter_builder_secrets_detected_and_redacted(self):
+        secret = "s3cr3t-value-12345"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "App.java").write_text(
+                'dataSource.setPassword("' + secret + '");\n'
+                'builder.withApiKey("' + secret + '");\n'
+                'dataSource.setUsername("shop-admin");\n'
+                'dataSource.setPasswordHint("Enter your password");\n'
+                'dataSource.setPasswordEncoder(bcryptEncoder);\n'
+                'dataSource.setPassword(envPassword);\n'
+                'dataSource.setPassword(getenv("DB_PASSWORD"));\n'
+                'dataSource.setPassword("${DB_PASSWORD}");\n'
+                'dataSource.setPassword("your-password-here");\n'
+                'if (status == "paid") dataSource.setDbPassword("'
+                + secret + '");\n')
+            (td / "client.py").write_text(
+                "client.set_api_key('" + secret + "')\n")
+            (td / "Client.php").write_text(
+                "<?php\n$c->setClientSecret('" + secret + "');\n")
+            (td / "Program.cs").write_text(
+                'builder.WithPassword("' + secret + '");\n')
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                        if f["kind"] == "hardcoded-secret"]
+            # setter/builder literals across Java, Python, PHP and C# —
+            # but not the username, the hint, the encoder, variable /
+            # getenv / env-reference values, or the placeholder
+            self.assertEqual(
+                {f["evidence"] for f in findings},
+                {"App.java:1", "App.java:2", "App.java:10",
+                 "client.py:1", "Client.php:2", "Program.cs:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            # business-rule snippet must not republish the value either
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+        self.assertEqual(
+            redact_secrets('dataSource.setPassword("abc12345");'),
+            'dataSource.setPassword("[REDACTED]");')
+        self.assertEqual(
+            redact_secrets("client.set_api_key('abc12345')"),
+            "client.set_api_key('[REDACTED]')")
+        self.assertEqual(
+            redact_secrets('dataSource.setUsername("shop-admin");'),
+            'dataSource.setUsername("shop-admin");')
+        self.assertEqual(
+            redact_secrets('dataSource.setPassword("${DB_PASSWORD}");'),
+            'dataSource.setPassword("${DB_PASSWORD}");')
 
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
