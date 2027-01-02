@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.1.8] - 2027-01-02
+- Security fix: secrets planted through environment-setter calls are now
+  detected and redacted — Go `os.Setenv("API_KEY", "…")`, C
+  `setenv("DB_PASSWORD", "…", 1)`, .NET
+  `Environment.SetEnvironmentVariable("DB_PASSWORD", "…")`, Python
+  `os.putenv("API_KEY", "…")`, and PHP `apache_setenv('CLIENT_SECRET', '…')`.
+  These are the calls legacy bootstraps use to plant a credential before
+  the app starts; the name and value are separate string arguments with a
+  comma between them, so no `=`/`:`/`=>` operator existed for the key-name
+  patterns to anchor on: previously none of these were flagged and the
+  value was not masked, so it could leak verbatim into a business-rule
+  snippet, generated docs, or context pack. Non-secret names
+  (`os.Setenv("DB_HOST", "db.internal")`), `PASSWORD_HINT`-style names,
+  variable/`getenv(...)` values, env references (`"${DB_PASSWORD}"`), and
+  placeholders are not flagged, and env references stay readable in
+  snippets.
+
 ## [0.1.7] - 2027-01-01
 - Security fix: secrets passed to setter/builder methods are now detected
   and redacted — Java/Spring `dataSource.setPassword("…")`, fluent

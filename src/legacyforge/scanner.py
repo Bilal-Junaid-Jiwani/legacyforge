@@ -157,14 +157,21 @@ _EMBEDDED_CREDENTIALS = [
 # `define('DB_PASSWORD', '...')` (the wp-config.php shape, including
 # `AUTH_KEY` / `SECURE_AUTH_SALT`), Python
 # `os.environ.setdefault('API_KEY', '...')`, Java
-# `System.setProperty("db.password", "...")`. Previously none of these
-# were flagged and the value was not masked either, so it could leak
-# verbatim into a snippet, generated docs, or context pack.
+# `System.setProperty("db.password", "...")`, and the environment
+# setters legacy bootstraps use to plant a credential before the app
+# starts — Go `os.Setenv("API_KEY", "...")`, C `setenv("API_KEY", "...", 1)`,
+# .NET `Environment.SetEnvironmentVariable("DB_PASSWORD", "...")`,
+# Python `os.putenv("API_KEY", "...")`, PHP `apache_setenv('API_KEY', '...')`.
+# Previously none of these were flagged and the value was not masked
+# either, so it could leak verbatim into a snippet, generated docs, or
+# context pack.
 _TWO_ARG_SECRET_NAME = (
     r"[\w.-]*(?:password|passwd|pwd|secret[_-]?key|secret|api[_-]?key|"
     r"auth[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key|salt)\b")
+_TWO_ARG_FUNCS = (r"(?:define|setdefault|setProperty|"
+                  r"SetEnvironmentVariable|apache_setenv|setenv|putenv)")
 _TWO_ARG_SECRET = re.compile(
-    rf"(?i)\b(?:define|setdefault|setProperty)\s*\(\s*"
+    rf"(?i)\b{_TWO_ARG_FUNCS}\s*\(\s*"
     rf"(['\"]){_TWO_ARG_SECRET_NAME}\1\s*,\s*"
     rf"(['\"])(?P<quoted>[^'\"]{{4,}})\2")
 
@@ -213,7 +220,8 @@ SECURITY_PATTERNS = [
        "Hardcoded credential/secret in source")
       for pat in _XML_ATTR_SECRET_PATTERNS],
     # Two-argument definitions: define('DB_PASSWORD', '...') /
-    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...")
+    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...") /
+    # os.Setenv("API_KEY", "...") / SetEnvironmentVariable("DB_PASSWORD", "...")
     ("hardcoded-secret", "high", _TWO_ARG_SECRET,
      "Hardcoded credential/secret in source"),
     # Setter/builder calls: setPassword("...") / withApiKey("...") /
@@ -301,9 +309,10 @@ _REDACT_PATTERNS = [
     (re.compile(r"(://[^\s/@:'\"]*:)(?!\$\{|\#\{|\$\()[^@\s/'\"]+(@)"),
      r"\1[REDACTED]\2"),
     # two-argument definitions: define('DB_PASSWORD', '...') /
-    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...")
+    # environ.setdefault('API_KEY', '...') / setProperty("db.password", "...") /
+    # os.Setenv("API_KEY", "...") / SetEnvironmentVariable("DB_PASSWORD", "...")
     # (name stays as evidence; env/property references stay readable)
-    (re.compile(rf"(?i)(\b(?:define|setdefault|setProperty)\s*\(\s*"
+    (re.compile(rf"(?i)(\b{_TWO_ARG_FUNCS}\s*\(\s*"
                 rf"(['\"]){_TWO_ARG_SECRET_NAME}\2\s*,\s*(['\"]))"
                 rf"(?!\$\{{|\#\{{|\$\()[^'\"]*(\3)"),
      r"\1[REDACTED]\4"),

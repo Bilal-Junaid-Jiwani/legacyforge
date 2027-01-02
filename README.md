@@ -73,8 +73,11 @@ single line of the scanned system.
   (`postgres://app:…@db/prod`, empty-user `redis://:…@cache`),
   literal `Authorization: Bearer/Basic …` headers, and two-argument
   definitions like PHP `define('DB_PASSWORD', '…')` (wp-config.php),
-  `environ.setdefault('API_KEY', '…')`, and Java
-  `System.setProperty("db.password", "…")`, and setter/builder calls
+  `environ.setdefault('API_KEY', '…')`, Java
+  `System.setProperty("db.password", "…")`, and environment setters like
+  Go `os.Setenv("API_KEY", "…")`, .NET
+  `Environment.SetEnvironmentVariable("DB_PASSWORD", "…")`, and Python
+  `os.putenv("API_KEY", "…")`, and setter/builder calls
   like `dataSource.setPassword("…")`, `builder.withApiKey("…")`, and
   `client.set_api_key("…")` alike).
 - **Cited docs** — overview, architecture (Mermaid module graph), API, database

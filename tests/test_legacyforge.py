@@ -35,7 +35,7 @@ class ScanTests(unittest.TestCase):
         cls.s = scan(EXAMPLE)
 
     def test_version(self):
-        self.assertEqual(__version__, "0.1.7")
+        self.assertEqual(__version__, "0.1.8")
         # scan output must report the package version, not a stale literal
         self.assertEqual(self.s["version"], __version__)
 
@@ -420,6 +420,61 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(
             redact_secrets('dataSource.setPassword("${DB_PASSWORD}");'),
             'dataSource.setPassword("${DB_PASSWORD}");')
+
+    def test_env_setter_secrets_detected_and_redacted(self):
+        secret = "s3cr3t-value-12345"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "main.go").write_text(
+                'os.Setenv("API_KEY", "' + secret + '")\n'
+                'os.Setenv("DB_HOST", "db.internal")\n'
+                'os.Setenv("API_KEY", os.Getenv("API_KEY"))\n'
+                'os.Setenv("DB_PASSWORD", "${DB_PASSWORD}")\n'
+                'os.Setenv("PASSWORD_HINT", "Enter your password")\n'
+                'if status == "paid" { os.Setenv("DB_PASSWORD", "'
+                + secret + '") }\n')
+            (td / "Program.cs").write_text(
+                'Environment.SetEnvironmentVariable("DB_PASSWORD", "'
+                + secret + '");\n')
+            (td / "boot.py").write_text(
+                "os.putenv('API_KEY', '" + secret + "')\n"
+                "os.putenv('API_KEY', 'your-api-key-here')\n")
+            (td / "boot.php").write_text(
+                "<?php\napache_setenv('CLIENT_SECRET', '" + secret + "');\n")
+            (td / "boot.c").write_text(
+                'setenv("DB_PASSWORD", "' + secret + '", 1);\n')
+            s = scan(td)
+            self.assertNotIn(secret, json.dumps(s))
+            findings = [f for f in s["security_findings"]
+                        if f["kind"] == "hardcoded-secret"]
+            # env-setter literals across Go, C#, Python, PHP and C —
+            # but not the non-secret name, the getenv() value, the
+            # env reference, the hint, or the placeholder
+            self.assertEqual(
+                {f["evidence"] for f in findings},
+                {"main.go:1", "main.go:6", "Program.cs:1", "boot.py:1",
+                 "boot.php:2", "boot.c:1"})
+            self.assertTrue(all("[REDACTED]" in f["snippet"]
+                                for f in findings))
+            # business-rule snippet must not republish the value either
+            self.assertTrue(s["business_rule_candidates"])
+            generate_docs(s, td / "docs")
+            generate_context(s, td / "ctx")
+            for f in list((td / "docs").glob("*.md")) + \
+                    list((td / "ctx").rglob("*.md")):
+                self.assertNotIn(secret, f.read_text(), f)
+        self.assertEqual(
+            redact_secrets('os.Setenv("API_KEY", "abc12345")'),
+            'os.Setenv("API_KEY", "[REDACTED]")')
+        self.assertEqual(
+            redact_secrets("os.putenv('API_KEY', 'abc12345')"),
+            "os.putenv('API_KEY', '[REDACTED]')")
+        self.assertEqual(
+            redact_secrets('os.Setenv("DB_HOST", "db.internal")'),
+            'os.Setenv("DB_HOST", "db.internal")')
+        self.assertEqual(
+            redact_secrets('os.Setenv("DB_PASSWORD", "${DB_PASSWORD}")'),
+            'os.Setenv("DB_PASSWORD", "${DB_PASSWORD}")')
 
     def test_unquoted_secret_only_in_config_files(self):
         with tempfile.TemporaryDirectory() as td:
